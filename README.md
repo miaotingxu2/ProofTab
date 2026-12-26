@@ -12,6 +12,22 @@ much model usage it consumed.
 Local-first. Standard-library Python only. Nothing leaves your machine.
 Secrets and email addresses are redacted in client mode.
 
+## Install
+
+Python 3.10+, zero dependencies. Not on PyPI yet — install from GitHub:
+
+```bash
+pipx install git+https://github.com/miaotingxu2/ProofTab.git
+# or
+pip install git+https://github.com/miaotingxu2/ProofTab.git
+
+prooftab --version
+prooftab latest --client "Acme Store" --rate 80
+```
+
+Or skip installing entirely: it is a single file, so clone the repo (or
+just download `prooftab.py`) and run it directly, as below.
+
 ## Quick start
 
 ```bash

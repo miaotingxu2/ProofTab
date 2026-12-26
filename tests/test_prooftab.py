@@ -1,3 +1,6 @@
+import contextlib
+import io
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -66,6 +69,29 @@ class Rendering(unittest.TestCase):
         self.assertIn("160.00 USD", md)
         csv_text = receipt.render_csv(sessions)
         self.assertEqual(len(csv_text.strip().splitlines()), 3)
+
+
+class Version(unittest.TestCase):
+    def test_version_flag(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            with self.assertRaises(SystemExit) as cm:
+                receipt.main(["--version"])
+        self.assertEqual(cm.exception.code, 0)
+        self.assertEqual(out.getvalue().strip(),
+                         f"prooftab {receipt.VERSION}")
+
+    def test_version_single_source(self):
+        self.assertEqual(receipt.__version__, receipt.VERSION)
+        self.assertRegex(receipt.VERSION, r"^\d+\.\d+\.\d+$")
+        root = Path(__file__).resolve().parent.parent
+        pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
+        # Package version is read dynamically from prooftab.VERSION,
+        # so pyproject.toml must not hard-code a second copy.
+        self.assertIn('attr = "prooftab.VERSION"', pyproject)
+        self.assertIsNone(re.search(r'^version\s*=\s*"', pyproject, re.M))
+        changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+        self.assertIn(f"## [{receipt.VERSION}]", changelog)
 
 
 if __name__ == "__main__":

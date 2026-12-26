@@ -25,7 +25,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
+__version__ = VERSION
 
 # ---------------------------------------------------------------- redaction
 
@@ -532,7 +533,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="prooftab",
         description="Turn Codex / Claude Code sessions into a client-ready work receipt.")
-    ap.add_argument("--version", action="version", version=VERSION)
+    ap.add_argument("--version", action="version",
+                    version=f"prooftab {VERSION}")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def common(p):

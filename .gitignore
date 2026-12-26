@@ -2,3 +2,6 @@ __pycache__/
 *.pyc
 receipt-*.md
 weekly-receipt.md
+build/
+dist/
+*.egg-info/

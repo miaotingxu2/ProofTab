@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "prooftab"
+dynamic = ["version"]
+description = "Receipts for work your coding agent did. Turn Codex / Claude Code sessions into a client-ready work receipt."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+keywords = [
+    "codex",
+    "claude-code",
+    "coding-agent",
+    "receipt",
+    "freelance",
+    "client-report",
+    "proof-of-work",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development",
+    "Topic :: Utilities",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/miaotingxu2/ProofTab"
+Repository = "https://github.com/miaotingxu2/ProofTab"
+Issues = "https://github.com/miaotingxu2/ProofTab/issues"
+Changelog = "https://github.com/miaotingxu2/ProofTab/blob/main/CHANGELOG.md"
+
+[project.scripts]
+prooftab = "prooftab:main"
+
+[tool.setuptools]
+py-modules = ["prooftab"]
+
+[tool.setuptools.dynamic]
+version = { attr = "prooftab.VERSION" }
