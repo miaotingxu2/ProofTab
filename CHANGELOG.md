@@ -13,8 +13,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 - `prooftab --version` now prints `prooftab 0.2.0`; the version string has
   a single source of truth (`VERSION` in `prooftab.py`, read dynamically
   by the package metadata).
-- CI: GitHub Actions test matrix (Ubuntu + Windows, Python 3.10/3.12/3.13)
-  running the unit tests on every push and pull request.
+- CI workflow prepared (`.github/workflows/test.yml`: Ubuntu + Windows,
+  Python 3.10/3.12/3.13, unit tests on push/PR). Activation is pending a
+  GitHub App `workflows` permission grant, so it is not live yet.
 - `ROADMAP.md` and this changelog.
 
 ### Notes
