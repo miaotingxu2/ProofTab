@@ -247,7 +247,8 @@ python3 examples/generate_examples.py   # regenerate the gallery
 
 Roadmap: [ROADMAP.md](ROADMAP.md) · Changes:
 [CHANGELOG.md](CHANGELOG.md) · Examples:
-[examples/README.md](examples/README.md)
+[examples/README.md](examples/README.md) · Contributing:
+[CONTRIBUTING.md](CONTRIBUTING.md)
 
 ## License
 

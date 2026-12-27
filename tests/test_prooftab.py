@@ -6,6 +6,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -1031,6 +1032,285 @@ class CliSurface(unittest.TestCase):
 
         with unittest.mock.patch.object(sys, "stdout", BrokenStdout()):
             receipt._emit("receipt text")  # must not raise
+
+
+
+class MalformedInput(unittest.TestCase):
+    """Parsers must never traceback on damaged transcripts: bad lines
+    are skipped, wrong-typed fields ignored, counts saned."""
+
+    def load(self, text, name="session.jsonl"):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / name
+            path.write_text(text, encoding="utf-8")
+            return receipt.load_sessions(path)
+
+    def assert_sane(self, sessions):
+        for s in sessions:
+            for value in s.usage.values():
+                self.assertIsInstance(value, int)
+                self.assertGreaterEqual(value, 0)
+            for counter in s.usage_by_model.values():
+                for value in counter.values():
+                    self.assertGreater(value, 0)
+            if s.duration is not None:
+                self.assertGreaterEqual(s.duration.total_seconds(), 0)
+            # every renderer survives whatever the parser kept
+            receipt.render_markdown(sessions)
+            receipt.render_html(sessions)
+            receipt.render_csv(sessions)
+            json.dumps([receipt.session_to_dict(s) for s in sessions])
+
+    def test_empty_and_garbage_files(self):
+        for text in ("", "\n\n\n", "not json at all\n{broken\n",
+                     "[1,2,3]\n\"a string\"\n42\nnull\n"):
+            self.assert_sane(self.load(text))
+
+    def test_truncated_and_non_json_lines_between_good_ones(self):
+        text = "\n".join([
+            '{"type":"session_meta","payload":{"id":"x","cwd":"/tmp"}}',
+            '{"type":"event_msg","payload":{"type":"user_message",'
+            '"message":"do the thing"}}',
+            '{"type":"event_msg","payload":{"type":"agent_mess',
+            'plain text line, not json',
+            '{"type":"event_msg","payload":{"type":"agent_message",'
+            '"message":"done"}}',
+        ])
+        sessions = self.load(text, "rollout-x.jsonl")
+        self.assertEqual(sessions[0].prompts, ["do the thing"])
+        self.assertEqual(sessions[0].assistant_messages, ["done"])
+        self.assert_sane(sessions)
+
+    def test_codex_wrong_types(self):
+        text = "\n".join([
+            '{"type":"session_meta","payload":[1,2]}',
+            '{"type":"turn_context","payload":{"model":["m"],"cwd":123}}',
+            '{"type":"event_msg","payload":{"type":"token_count","info":'
+            '{"total_token_usage":{"input_tokens":"abc",'
+            '"output_tokens":[1],"cached_input_tokens":{"x":1}}}}}',
+            '{"type":"event_msg","payload":{"type":"token_count","info":'
+            '{"total_token_usage":{"input_tokens":NaN,'
+            '"output_tokens":Infinity,"total_tokens":-50}}}}',
+            '{"type":"event_msg","payload":{"type":"token_count","info":'
+            '{"total_token_usage":{"input_tokens":"1200",'
+            '"output_tokens":300.9,"cached_input_tokens":true}}}}',
+            '{"type":"response_item","payload":{"type":"function_call",'
+            '"name":["shell"],"arguments":"[1,2]"}}',
+            '{"type":"item.completed","payload":{"item":'
+            '{"type":"file_change","changes":[{"path":["x"]},'
+            '{"path":"ok.py"},"junk"]}}}',
+            '{"type":"item.completed","payload":{"item":'
+            '{"type":"command_execution","command":"pytest",'
+            '"exit_code":"0"}}}',
+            '{"type":"turn.completed","usage":{"input_tokens":-5,'
+            '"output_tokens":"many"}}',
+        ])
+        sessions = self.load(text, "rollout-x.jsonl")
+        s = sessions[0]
+        self.assertEqual(s.usage["input_tokens"], 1200)
+        self.assertEqual(s.usage["output_tokens"], 300)
+        self.assertIn("ok.py", s.files_changed)
+        self.assertEqual(s.tests_run[0].exit_code, 0)
+        self.assert_sane(sessions)
+
+    def test_claude_wrong_types(self):
+        text = "\n".join([
+            '{"type":"assistant","message":[1,2]}',
+            '{"type":"user","cwd":42,"sessionId":["x"],'
+            '"message":{"content":"hello"}}',
+            '{"type":"assistant","message":{"id":["m"],"model":["x"],'
+            '"usage":{"input_tokens":Infinity,"output_tokens":-3,'
+            '"cache_read_input_tokens":"25","weird":true},'
+            '"content":[{"type":"tool_use","name":["Bash"],'
+            '"input":{"command":"ls"}},'
+            '{"type":"tool_use","name":"Edit","input":[1]},'
+            '{"type":"text","text":"hi"}]}}',
+        ])
+        sessions = self.load(text)
+        s = sessions[0]
+        self.assertEqual(s.prompts, ["hello"])
+        self.assertEqual(s.usage["cache_read_input_tokens"], 25)
+        self.assertNotIn("output_tokens", s.usage)
+        self.assert_sane(sessions)
+
+    def test_gemini_wrong_types(self):
+        text = "\n".join([
+            '{"sessionId":"g1","projectHash":"h"}',
+            '{"$set":{"messages":[{"id":["a"],"type":"user",'
+            '"content":"lost"},{"id":"b","type":"user",'
+            '"content":"kept"}]}}',
+            '{"$patch":{"updates":[{"id":["b"],"content":"x"}],'
+            '"removeIds":[["b"],null]}}',
+            '{"$rewindTo":["b"]}',
+            '{"type":"gemini","id":"c","model":["m"],'
+            '"content":"reply","tokens":{"input":"abc","output":-1,'
+            '"cached":NaN,"thoughts":"10"},'
+            '"toolCalls":"not-a-list"}',
+            '{"type":"gemini","id":"d","content":"more",'
+            '"toolCalls":[{"name":["run_shell_command"],'
+            '"args":{"command":"ls"},"status":"success"},'
+            '{"name":"run_shell_command","args":{"command":42},'
+            '"status":"success"}]}',
+        ])
+        sessions = self.load(text)
+        s = sessions[0]
+        self.assertEqual(s.source, "gemini")
+        self.assertIn("kept", s.prompts)
+        self.assertEqual(s.usage.get("thoughts"), 10)
+        self.assert_sane(sessions)
+
+    def test_gemini_legacy_wrong_types(self):
+        doc = {"sessionId": "g", "projectHash": "h",
+               "messages": ["junk", {"type": "user", "content": "hi"},
+                            {"type": "gemini", "content": "yo",
+                             "tokens": {"input": "lots"}}]}
+        sessions = self.load(json.dumps(doc), "session.json")
+        self.assertEqual(sessions[0].prompts, ["hi"])
+        self.assert_sane(sessions)
+
+    def test_aider_garbage(self):
+        text = "\n".join([
+            "preamble before any header",
+            "# aider chat started at 2026-13-45 99:99:99",
+            "#### fix it",
+            "> Model: some-model with whole edit format",
+            "> Tokens: 999999999999999999999k sent, "
+            "1.2.3k received",
+            "> Tokens: 2.4k sent, 960 received",
+            "done",
+            "# aider chat started at 2026-12-27 10:00:00",
+            "#### second run",
+            "ok",
+        ])
+        sessions = self.load(text, ".aider.chat.history.md")
+        self.assertEqual(len(sessions), 2)
+        self.assertGreaterEqual(sessions[0].usage["input_tokens"], 2400)
+        self.assertLessEqual(sessions[0].usage["input_tokens"],
+                             receipt._COUNT_CAP + 2400)
+        self.assert_sane(sessions)
+
+    def test_timestamps_out_of_order_invalid_and_mixed_tz(self):
+        text = "\n".join([
+            '{"type":"user","timestamp":"not-a-date",'
+            '"message":{"content":"a"}}',
+            '{"type":"user","timestamp":"2026-12-27T12:00:00Z",'
+            '"message":{"content":"b"}}',
+            '{"type":"user","timestamp":"2026-12-27T10:00:00",'
+            '"message":{"content":"c"}}',
+            '{"type":"user","timestamp":12345,'
+            '"message":{"content":"d"}}',
+            '{"type":"user","timestamp":"2026-13-01T00:00:00Z",'
+            '"message":{"content":"e"}}',
+        ])
+        sessions = self.load(text)
+        self.assertEqual(len(sessions[0].prompts), 5)
+        self.assert_sane(sessions)
+
+    def test_metadata_only_and_huge_line(self):
+        huge = "x" * 1_000_000
+        text = ('{"type":"session_meta","payload":{"id":"only"}}\n'
+                '{"type":"event_msg","payload":{"type":"agent_message",'
+                '"message":"' + huge + '"}}\n')
+        sessions = self.load(text, "rollout-x.jsonl")
+        self.assertEqual(sessions[0].session_id, "only")
+        self.assert_sane(sessions)
+
+    def test_cli_file_on_malformed_input_exits_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "rollout-bad.jsonl"
+            path.write_text('{"type":"session_meta","payload":[1]}\n'
+                            'garbage\n', encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = receipt.main(["file", str(path), "--no-git"])
+            self.assertEqual(code, 0)
+            self.assertIn("work receipt", out.getvalue())
+
+
+class RedactionAdversarial(unittest.TestCase):
+    SECRETS = [
+        ("sk-" "proj-1234567890abcdefghij", "1234567890abcdefghij"),
+        ("key is sk-" "ant-1234567890abcdefghij ok", "1234567890abcdefghij"),
+        ('"api_key": "supersecretvalue123"', "supersecretvalue123"),
+        ("API_KEY='supersecretvalue123'", "supersecretvalue123"),
+        ("x-api-key: supersecretvalue123", "supersecretvalue123"),
+        ('password="correct horse battery"', "correct horse"),
+        ("Authorization: Bearer abcdefghijklmnopqrst", "abcdefghij"),
+        ("Authorization: Basic dXNlcjpwYXNzd29yZA==", "dXNlcjpw"),
+        ("basic dXNlcjpwYXNzd29yZA==", "dXNlcjpw"),
+        ("https://alice:hunter2pass@example.com/repo.git", "hunter2pass"),
+        ("ghp_" "1234567890abcdefghijklmnopqrstuv", "1234567890abc"),
+        ("github_pat_" "1234567890abcdefghijklmnopqrstuv", "1234567890abc"),
+        ("AKIA" "IOSFODNN7EXAMPLE", "IOSFODNN7"),
+        ("ASIA" "IOSFODNN7EXAMPLE", "IOSFODNN7"),
+        ("sk_" "live_51H7exampleexampleexample", "51H7example"),
+        ("xoxb-" "123456789012-abcdefghijkl", "123456789012"),
+        ("AIza" "SyA1234567890abcdefghijklmnopqrstuv", "SyA1234567890"),
+        ("glpat-" "1234567890abcdefghij", "1234567890abc"),
+        ("hf_" "1234567890abcdefghijklmnopqrstuvwx", "1234567890abc"),
+        ("npm_" "1234567890abcdefghijklmnopqrstuvwx12", "1234567890abc"),
+        ("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0."
+         "signaturepart123456", "eyJhbGci"),
+        ("-----BEGIN RSA PRIVATE KEY-----\nMIIabc123def456\n"
+         "-----END RSA PRIVATE KEY-----", "MIIabc123"),
+        ("-----BEGIN OPENSSH PRIVATE KEY-----\nMIIabc123def456\n"
+         "(truncated, no end)", "MIIabc123"),
+        ("mail first.last+tag@mail.example.co.uk please",
+         "first.last+tag"),
+    ]
+
+    def test_client_mode_catches_secret_shapes(self):
+        for text, leaked in self.SECRETS:
+            with self.subTest(text=text[:40]):
+                self.assertNotIn(leaked, receipt.redact(text))
+
+    def test_internal_mode_keeps_email_but_not_secrets(self):
+        out = receipt.redact("mail a.b+tag@example.com key "
+                             "sk-" "proj-1234567890abcdefghij",
+                             emails=False)
+        self.assertIn("a.b+tag@example.com", out)
+        self.assertNotIn("1234567890abcdefghij", out)
+
+    def test_ordinary_text_not_mangled(self):
+        text = ("risk-management-plan-for-the-team reviewed commit "
+                "578ad6700c743183dc00a2034af34dc307977347 in "
+                "/home/dev/project/src/main.py; the secret sauce is "
+                "patience, basic principles apply, token effort "
+                "counts, and the task-force shipped it")
+        self.assertEqual(receipt.redact(text), text)
+
+
+class PerformanceSmoke(unittest.TestCase):
+    def test_large_transcript_loads_and_renders_quickly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "rollout-big.jsonl"
+            with path.open("w", encoding="utf-8") as fh:
+                fh.write('{"type":"session_meta","payload":'
+                         '{"id":"big","cwd":"/tmp"}}\n')
+                for i in range(30000):
+                    fh.write(json.dumps({
+                        "type": "event_msg",
+                        "timestamp": "2026-12-27T10:00:01Z",
+                        "payload": {"type": "agent_message",
+                                    "message": "step %d %s"
+                                               % (i, "x" * 200)}})
+                        + "\n")
+            start = time.perf_counter()
+            sessions = receipt.load_sessions(path)
+            receipt.render_markdown(sessions)
+            receipt.render_html(sessions)
+            elapsed = time.perf_counter() - start
+        self.assertEqual(len(sessions[0].assistant_messages), 30000)
+        self.assertLess(elapsed, 15)
+
+    def test_redact_many_unterminated_key_headers_is_linear(self):
+        evil = ("-----BEGIN RSA PRIVATE KEY-----\n" + "A" * 1000
+                + "\n") * 500
+        start = time.perf_counter()
+        out = receipt.redact(evil)
+        elapsed = time.perf_counter() - start
+        self.assertNotIn("A" * 100, out)
+        self.assertLess(elapsed, 5)
 
 
 class Version(unittest.TestCase):

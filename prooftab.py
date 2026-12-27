@@ -29,28 +29,90 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.9.2"
+VERSION = "0.9.3"
 __version__ = VERSION
 
 # ---------------------------------------------------------------- redaction
 
+# Word boundaries matter: without them "risk-management-plan" contains
+# "sk-..." and gets eaten. Length floors keep ordinary words, commit
+# SHAs and file paths readable.
 _SECRET_PATTERNS = [
-    (re.compile(r"sk-[A-Za-z0-9_\-]{16,}"), "[REDACTED_API_KEY]"),
-    (re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"), "[REDACTED_GITHUB_TOKEN]"),
-    (re.compile(r"github_pat_[A-Za-z0-9_]{20,}"), "[REDACTED_GITHUB_TOKEN]"),
-    (re.compile(r"AKIA[0-9A-Z]{16}"), "[REDACTED_AWS_KEY]"),
-    (re.compile(r"(?i)bearer\s+[A-Za-z0-9_\-\.]{16,}"), "Bearer [REDACTED]"),
-    (re.compile(r"(?i)(password|passwd|api[_-]?key|secret|token)\s*[:=]\s*\S+"),
-     r"\1=[REDACTED]"),
-    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
-                re.S), "[REDACTED_PRIVATE_KEY]"),
+    (re.compile(r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_\-]{16,}"),
+     "[REDACTED_API_KEY]"),
+    (re.compile(r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}"),
+     "[REDACTED_API_KEY]"),
+    (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"), "[REDACTED_GITHUB_TOKEN]"),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),
+     "[REDACTED_GITHUB_TOKEN]"),
+    (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "[REDACTED_AWS_KEY]"),
+    (re.compile(r"\bxox[baprs]-[A-Za-z0-9\-]{10,}"), "[REDACTED_TOKEN]"),
+    (re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b"), "[REDACTED_API_KEY]"),
+    (re.compile(r"\bglpat-[A-Za-z0-9_\-]{20,}"), "[REDACTED_TOKEN]"),
+    (re.compile(r"\bhf_[A-Za-z0-9]{34,}"), "[REDACTED_TOKEN]"),
+    (re.compile(r"\bnpm_[A-Za-z0-9]{36,}"), "[REDACTED_TOKEN]"),
+    (re.compile(r"\bpypi-[A-Za-z0-9_\-]{20,}"), "[REDACTED_TOKEN]"),
+    # JWTs: header segment always starts with eyJ
+    (re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"
+                r"\.[A-Za-z0-9_\-]{10,}\b"), "[REDACTED_TOKEN]"),
+    (re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9_\-\.]{16,}"),
+     r"\1 [REDACTED]"),
+    (re.compile(r"(?i)(authorization\s*[:=]\s*basic\s+)\S+"),
+     r"\1[REDACTED]"),
+    (re.compile(r"(?i)\b(basic)\s+[A-Za-z0-9+/]{16,}={0,2}\b"),
+     r"\1 [REDACTED]"),
+    # password embedded in a URL: scheme://user:pass@host
+    (re.compile(r"(://[^/\s:@]{1,64}:)[^/\s@]{1,256}(@)"),
+     r"\1[REDACTED]\2"),
+    # key assignments, incl. JSON style ("api_key": "...") and quoted
+    # values containing spaces (password="correct horse battery")
+    (re.compile(r"(?i)([\"']?(?:password|passwd|api[_-]?key|"
+                r"access[_-]?token|auth[_-]?token|client[_-]?secret|"
+                r"secret|token)[\"']?\s*[:=]\s*)"
+                r"(?:\"[^\"\n]*\"|'[^'\n]*'|\S+)"),
+     r"\1[REDACTED]"),
 ]
-_EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+_EMAIL = re.compile(
+    r"[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]{1,253}\.[A-Za-z]{2,24}")
+_BEGIN_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
+_END_KEY = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
+_KEY_BODY_LINE = re.compile(r"(?:\r?\n[ \t]*[A-Za-z0-9+/=]{8,}[ \t]*)+")
+
+
+def _redact_private_keys(text: str) -> str:
+    """Replace PEM private-key blocks, including truncated ones.
+
+    A lazy regex over the whole block is quadratic when many BEGIN
+    headers have no END (2 MB of them took >20 s), so scan linearly:
+    once an END search comes up empty there is no END anywhere later.
+    A truncated block still loses its header and base64 body lines.
+    """
+    if "PRIVATE KEY-----" not in text:
+        return text
+    out = []
+    pos = 0
+    no_end = False
+    while True:
+        begin = _BEGIN_KEY.search(text, pos)
+        if begin is None:
+            out.append(text[pos:])
+            break
+        out.append(text[pos:begin.start()])
+        out.append("[REDACTED_PRIVATE_KEY]")
+        end = None if no_end else _END_KEY.search(text, begin.end())
+        if end is not None:
+            pos = end.end()
+        else:
+            no_end = True
+            body = _KEY_BODY_LINE.match(text, begin.end())
+            pos = body.end() if body else begin.end()
+    return "".join(out)
 
 
 def redact(text: str, emails: bool = True) -> str:
     if not text:
         return text
+    text = _redact_private_keys(text)
     for pat, repl in _SECRET_PATTERNS:
         text = pat.sub(repl, text)
     if emails:
@@ -119,9 +181,76 @@ def parse_ts(value) -> datetime | None:
     if not isinstance(value, str) or not value:
         return None
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (ValueError, OverflowError):
         return None
+    if parsed.tzinfo is None:
+        # A transcript mixing naive and aware stamps must not crash
+        # comparisons; read naive stamps as local time.
+        try:
+            parsed = parsed.astimezone()
+        except (OverflowError, OSError, ValueError):
+            return None
+    return parsed
+
+
+def _as_dict(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _as_text(value) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    return ""
+
+
+_COUNT_CAP = 10 ** 12
+
+
+def _sane_count(value) -> int:
+    """A token count we can print: finite, non-negative, bounded.
+
+    Malformed transcripts carry strings, lists, NaN/Infinity (which
+    Python's json accepts), negatives and booleans where counts belong;
+    none of them may crash a receipt or print as a token total.
+    """
+    if isinstance(value, bool) or value is None:
+        return 0
+    if isinstance(value, int):
+        return min(max(value, 0), _COUNT_CAP)
+    if isinstance(value, float):
+        if not math.isfinite(value) or value <= 0:
+            return 0
+        return min(int(value), _COUNT_CAP)
+    if isinstance(value, str) and re.fullmatch(r"\d+(?:\.\d+)?",
+                                               value.strip()):
+        return _sane_count(float(value.strip()))
+    return 0
+
+
+def _record_usage(session: Session, raw: dict,
+                  cumulative: bool = False) -> None:
+    for key, value in raw.items():
+        if not isinstance(key, str):
+            continue
+        count = _sane_count(value)
+        if cumulative:
+            if count or key in session.usage:
+                session.usage[key] = max(session.usage[key], count)
+        elif count:
+            session.usage[key] += count
+
+
+def _exit_code(value) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and re.fullmatch(r"-?\d+", value.strip()):
+        return int(value.strip())
+    return None
 
 
 def _text_from_content(content) -> str:
@@ -167,8 +296,9 @@ _USAGE_BUCKETS = ("input", "output", "cache_read", "cache_write", "other")
 
 
 def _add_usage(session: Session, model: str, buckets: dict) -> None:
-    clean = {k: int(v) for k, v in buckets.items()
-             if k in _USAGE_BUCKETS and isinstance(v, (int, float)) and v > 0}
+    clean = {k: _sane_count(v) for k, v in buckets.items()
+             if k in _USAGE_BUCKETS}
+    clean = {k: v for k, v in clean.items() if v > 0}
     if not clean:
         return
     counter = session.usage_by_model.setdefault(model or "", Counter())
@@ -176,10 +306,10 @@ def _add_usage(session: Session, model: str, buckets: dict) -> None:
 
 
 def _buckets_codex(raw: dict) -> dict:
-    cached = int(raw.get("cached_input_tokens") or 0)
-    return {"input": max(0, int(raw.get("input_tokens") or 0) - cached),
+    cached = _sane_count(raw.get("cached_input_tokens"))
+    return {"input": max(0, _sane_count(raw.get("input_tokens")) - cached),
             "cache_read": cached,
-            "output": int(raw.get("output_tokens") or 0)}
+            "output": _sane_count(raw.get("output_tokens"))}
 
 
 def _buckets_claude(raw: dict) -> dict:
@@ -188,19 +318,19 @@ def _buckets_claude(raw: dict) -> dict:
              "cache_creation_input_tokens": "cache_write"}
     out: Counter = Counter()
     for key, value in raw.items():
-        if not isinstance(value, (int, float)) or isinstance(value, bool):
-            continue
-        out[known.get(key, "other")] += int(value)
+        count = _sane_count(value)
+        if count:
+            out[known.get(key, "other")] += count
     return dict(out)
 
 
 def _buckets_gemini(raw: dict) -> dict:
-    cached = int(raw.get("cached") or 0)
-    return {"input": max(0, int(raw.get("input") or 0) - cached),
+    cached = _sane_count(raw.get("cached"))
+    return {"input": max(0, _sane_count(raw.get("input")) - cached),
             "cache_read": cached,
-            "output": int(raw.get("output") or 0),
-            "other": int(raw.get("thoughts") or 0)
-            + int(raw.get("tool") or 0)}
+            "output": _sane_count(raw.get("output")),
+            "other": _sane_count(raw.get("thoughts"))
+            + _sane_count(raw.get("tool"))}
 
 
 # ------------------------------------------------------------------ parsers
@@ -223,29 +353,32 @@ def _parse_codex(session: Session, rows: list[dict]) -> None:
         ts = parse_ts(row.get("timestamp"))
         session.touch_time(ts)
         rtype = row.get("type", "")
-        payload = row.get("payload") or {}
+        payload = _as_dict(row.get("payload"))
 
         if rtype == "session_meta":
-            session.session_id = str(payload.get("id") or payload.get("session_id") or "")
-            session.cwd = payload.get("cwd") or session.cwd
+            session.session_id = (_as_text(payload.get("id"))
+                                  or _as_text(payload.get("session_id")))
+            if isinstance(payload.get("cwd"), str):
+                session.cwd = payload["cwd"]
         elif rtype == "turn_context":
-            if payload.get("model"):
+            if isinstance(payload.get("model"), str) and payload["model"]:
                 session.models[payload["model"]] += 1
-                current_model = str(payload["model"])
-            session.cwd = payload.get("cwd") or session.cwd
+                current_model = payload["model"]
+            if isinstance(payload.get("cwd"), str):
+                session.cwd = payload["cwd"]
         elif rtype == "event_msg":
             ptype = payload.get("type", "")
-            if ptype == "user_message" and payload.get("message"):
-                session.prompts.append(str(payload["message"]))
-            elif ptype == "agent_message" and payload.get("message"):
-                session.assistant_messages.append(str(payload["message"]))
+            if ptype == "user_message" and isinstance(
+                    payload.get("message"), str):
+                session.prompts.append(payload["message"])
+            elif ptype == "agent_message" and isinstance(
+                    payload.get("message"), str):
+                session.assistant_messages.append(payload["message"])
             elif ptype == "token_count":
-                info = payload.get("info") or {}
-                total = info.get("total_token_usage") or {}
+                info = _as_dict(payload.get("info"))
+                total = _as_dict(info.get("total_token_usage"))
                 # cumulative counters: keep the max seen per key
-                for k, v in total.items():
-                    if isinstance(v, (int, float)):
-                        session.usage[k] = max(session.usage[k], int(v))
+                _record_usage(session, total, cumulative=True)
                 buckets = _buckets_codex(total)
                 delta = {k: max(0, v - snapshot_prev.get(k, 0))
                          for k, v in buckets.items()}
@@ -253,7 +386,9 @@ def _parse_codex(session: Session, rows: list[dict]) -> None:
                                  for k, v in buckets.items()}
                 _accumulate(snapshot_by_model, current_model, delta)
             elif ptype in ("error", "turn_failed") or payload.get("error"):
-                session.errors.append(str(payload.get("error") or payload.get("message") or ptype))
+                session.errors.append(
+                    _as_text(payload.get("error"))
+                    or _as_text(payload.get("message")) or str(ptype))
         elif rtype == "response_item":
             ptype = payload.get("type", "")
             if ptype == "message":
@@ -268,14 +403,15 @@ def _parse_codex(session: Session, rows: list[dict]) -> None:
                     if not session.assistant_messages or session.assistant_messages[-1] != text:
                         session.assistant_messages.append(text)
             elif ptype in ("function_call", "custom_tool_call"):
-                name = payload.get("name") or "tool"
+                name = payload.get("name")
+                name = name if isinstance(name, str) and name else "tool"
                 session.tools[name] += 1
                 args_raw = payload.get("arguments") or payload.get("input") or ""
                 args = {}
                 if isinstance(args_raw, str):
                     try:
-                        args = json.loads(args_raw)
-                    except (ValueError, TypeError):
+                        args = _as_dict(json.loads(args_raw))
+                    except (ValueError, TypeError, RecursionError):
                         args = {}
                     if name == "apply_patch":
                         _note_patch(session, args_raw)
@@ -283,33 +419,36 @@ def _parse_codex(session: Session, rows: list[dict]) -> None:
                     args = args_raw
                 cmd = args.get("cmd") or args.get("command")
                 if isinstance(cmd, list):
-                    cmd = " ".join(str(c) for c in cmd)
-                if cmd:
-                    session.commands.append(Command(str(cmd), None,
-                                                    row.get("timestamp")))
+                    cmd = " ".join(_as_text(c) for c in cmd)
+                if isinstance(cmd, str) and cmd:
+                    session.commands.append(Command(
+                        cmd, None, _as_text(row.get("timestamp")) or None))
                 for key in ("path", "file_path", "filename"):
                     if isinstance(args.get(key), str):
                         session.files_read[args[key]] += 1
         elif rtype in ("item.completed", "item.started"):
-            item = payload.get("item") or row.get("item") or {}
+            item = _as_dict(payload.get("item")) or _as_dict(row.get("item"))
             itype = item.get("type", "")
             if itype == "command_execution" and rtype == "item.completed":
                 session.commands.append(Command(
-                    str(item.get("command", "")), item.get("exit_code"),
-                    row.get("timestamp")))
+                    _as_text(item.get("command")),
+                    _exit_code(item.get("exit_code")),
+                    _as_text(row.get("timestamp")) or None))
                 session.tools["shell"] += 1
             elif itype == "file_change":
-                for change in item.get("changes") or []:
-                    if change.get("path"):
+                changes = item.get("changes")
+                for change in changes if isinstance(changes, list) else []:
+                    if isinstance(change, dict) and isinstance(
+                            change.get("path"), str):
                         session.files_changed[change["path"]] += 1
-            elif itype in ("agent_message", "assistant_message") and item.get("text"):
+            elif itype in ("agent_message", "assistant_message") and isinstance(
+                    item.get("text"), str):
                 if not session.assistant_messages or session.assistant_messages[-1] != item["text"]:
-                    session.assistant_messages.append(str(item["text"]))
+                    session.assistant_messages.append(item["text"])
         elif rtype == "turn.completed":
-            usage = payload.get("usage") or row.get("usage") or {}
-            for k, v in usage.items():
-                if isinstance(v, (int, float)):
-                    session.usage[k] += int(v)
+            usage = _as_dict(payload.get("usage")) or _as_dict(
+                row.get("usage"))
+            _record_usage(session, usage)
             _accumulate(turn_by_model, current_model,
                         _buckets_codex(usage))
     for model, counter in (snapshot_by_model or turn_by_model).items():
@@ -321,10 +460,12 @@ def _parse_claude(session: Session, rows: list[dict]) -> None:
     for row in rows:
         ts = parse_ts(row.get("timestamp"))
         session.touch_time(ts)
-        session.session_id = session.session_id or str(row.get("sessionId") or "")
-        session.cwd = row.get("cwd") or session.cwd
+        session.session_id = session.session_id or _as_text(
+            row.get("sessionId"))
+        if isinstance(row.get("cwd"), str):
+            session.cwd = row["cwd"]
         rtype = row.get("type", "")
-        message = row.get("message") or {}
+        message = _as_dict(row.get("message"))
 
         if rtype == "user":
             if row.get("toolUseResult") is not None:
@@ -337,19 +478,18 @@ def _parse_claude(session: Session, rows: list[dict]) -> None:
                 session.prompts.append(text)
         elif rtype == "assistant":
             model = message.get("model")
+            model = model if isinstance(model, str) else ""
             if model and model != "<synthetic>":
                 session.models[model] += 1
-            usage = message.get("usage") or {}
-            mid = message.get("id") or row.get("requestId") or ""
+            usage = _as_dict(message.get("usage"))
+            mid = _as_text(message.get("id")) or _as_text(
+                row.get("requestId"))
             # one API response is written as several lines repeating usage
             if usage and mid not in seen_usage_ids:
                 seen_usage_ids.add(mid)
-                for k, v in usage.items():
-                    if isinstance(v, (int, float)):
-                        session.usage[k] += int(v)
+                _record_usage(session, usage)
                 _add_usage(session,
-                           str(model) if model and model != "<synthetic>"
-                           else "",
+                           model if model != "<synthetic>" else "",
                            _buckets_claude(usage))
             content = message.get("content")
             if isinstance(content, list):
@@ -359,16 +499,22 @@ def _parse_claude(session: Session, rows: list[dict]) -> None:
                     if block.get("type") == "text" and block.get("text"):
                         session.assistant_messages.append(str(block["text"]))
                     elif block.get("type") == "tool_use":
-                        name = block.get("name") or "tool"
+                        name = block.get("name")
+                        name = name if isinstance(name, str) and name \
+                            else "tool"
                         session.tools[name] += 1
-                        inp = block.get("input") or {}
-                        if name == "Bash" and inp.get("command"):
+                        inp = _as_dict(block.get("input"))
+                        if name == "Bash" and isinstance(
+                                inp.get("command"), str):
                             session.commands.append(Command(
-                                str(inp["command"]), None, row.get("timestamp")))
-                        if name in ("Edit", "Write", "MultiEdit", "NotebookEdit") \
-                                and inp.get("file_path"):
+                                inp["command"], None,
+                                _as_text(row.get("timestamp")) or None))
+                        if name in ("Edit", "Write", "MultiEdit",
+                                    "NotebookEdit") and isinstance(
+                                        inp.get("file_path"), str):
                             session.files_changed[inp["file_path"]] += 1
-                        if name == "Read" and inp.get("file_path"):
+                        if name == "Read" and isinstance(
+                                inp.get("file_path"), str):
                             session.files_read[inp["file_path"]] += 1
             elif isinstance(content, str) and content:
                 session.assistant_messages.append(content)
@@ -422,41 +568,50 @@ def _fold_gemini(rows: list[dict]) -> tuple[dict, list[dict]]:
             if isinstance(updates.get("messages"), list):
                 order, messages = [], {}
                 for msg in updates["messages"]:
-                    if isinstance(msg, dict) and msg.get("id"):
-                        if msg["id"] not in messages:
-                            order.append(msg["id"])
-                        messages[msg["id"]] = msg
+                    mid = _as_text(msg.get("id")) if isinstance(
+                        msg, dict) else ""
+                    if mid:
+                        if mid not in messages:
+                            order.append(mid)
+                        messages[mid] = msg
             else:
                 meta.update(updates)
         elif "$patch" in row and isinstance(row["$patch"], dict):
-            for upd in row["$patch"].get("updates") or []:
+            updates = row["$patch"].get("updates")
+            for upd in updates if isinstance(updates, list) else []:
                 if not isinstance(upd, dict):
                     continue
-                msg = messages.get(upd.get("id"))
+                msg = messages.get(_as_text(upd.get("id")))
                 if msg is None:
                     continue
                 if "content" in upd:
                     msg["content"] = upd["content"]
-                for tc_patch in upd.get("toolCalls") or []:
+                tc_patches = upd.get("toolCalls")
+                for tc_patch in tc_patches if isinstance(
+                        tc_patches, list) else []:
                     if not isinstance(tc_patch, dict):
                         continue
-                    for tc in msg.get("toolCalls") or []:
+                    tool_calls = msg.get("toolCalls")
+                    for tc in tool_calls if isinstance(
+                            tool_calls, list) else []:
                         if isinstance(tc, dict) and tc.get("id") == tc_patch.get("id") \
                                 and "result" in tc_patch:
                             tc["result"] = tc_patch["result"]
-            for rid in row["$patch"].get("removeIds") or []:
+            remove_ids = row["$patch"].get("removeIds")
+            for rid in remove_ids if isinstance(remove_ids, list) else []:
+                rid = _as_text(rid)
                 messages.pop(rid, None)
                 if rid in order:
                     order.remove(rid)
         elif "$rewindTo" in row:
-            target = row["$rewindTo"]
+            target = _as_text(row["$rewindTo"])
             if target in order:
                 for rid in order[order.index(target):]:
                     messages.pop(rid, None)
                 order = order[:order.index(target)]
         elif row.get("type") in ("user", "gemini", "info", "error", "warning") \
                 and "content" in row:
-            mid = str(row.get("id") or len(order))
+            mid = _as_text(row.get("id")) or str(len(order))
             if mid not in messages:
                 order.append(mid)
             messages[mid] = row
@@ -467,7 +622,7 @@ def _fold_gemini(rows: list[dict]) -> tuple[dict, list[dict]]:
 
 def _parse_gemini(session: Session, meta: dict, messages: list[dict],
                   path: Path) -> None:
-    session.session_id = str(meta.get("sessionId") or "")
+    session.session_id = _as_text(meta.get("sessionId"))
     session.touch_time(parse_ts(meta.get("startTime")))
     session.touch_time(parse_ts(meta.get("lastUpdated")))
     # ~/.gemini/tmp/<project>/chats/session-*.jsonl; the project slug
@@ -489,30 +644,33 @@ def _parse_gemini(session: Session, meta: dict, messages: list[dict],
             if text:
                 session.prompts.append(text)
         elif mtype == "gemini":
-            if msg.get("model"):
-                session.models[str(msg["model"])] += 1
+            model = msg.get("model")
+            model = model if isinstance(model, str) else ""
+            if model:
+                session.models[model] += 1
             tokens = msg.get("tokens")
             if isinstance(tokens, dict):
-                for k, v in tokens.items():
-                    if isinstance(v, (int, float)):
-                        session.usage[k] += int(v)
-                _add_usage(session, str(msg.get("model") or ""),
-                           _buckets_gemini(tokens))
+                _record_usage(session, tokens)
+                _add_usage(session, model, _buckets_gemini(tokens))
             text = _gemini_text(msg.get("content"))
             if text:
                 session.assistant_messages.append(text)
-            for tc in msg.get("toolCalls") or []:
+            tool_calls = msg.get("toolCalls")
+            for tc in tool_calls if isinstance(tool_calls, list) else []:
                 if not isinstance(tc, dict):
                     continue
-                name = str(tc.get("name") or "tool")
+                name = tc.get("name")
+                name = name if isinstance(name, str) and name else "tool"
                 session.tools[name] += 1
                 args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
                 status = str(tc.get("status") or "")
-                if name == "run_shell_command" and args.get("command"):
+                if name == "run_shell_command" and isinstance(
+                        args.get("command"), str):
                     exit_code = 0 if status == "success" else \
                         1 if status in ("error", "cancelled") else None
                     session.commands.append(Command(
-                        str(args["command"]), exit_code, tc.get("timestamp")))
+                        args["command"], exit_code,
+                        _as_text(tc.get("timestamp")) or None))
                 fpath = args.get("file_path") or args.get("path")
                 if name in ("write_file", "replace") and isinstance(fpath, str):
                     session.files_changed[fpath] += 1
@@ -542,9 +700,12 @@ def _aider_count(text: str) -> int:
     """Aider prints rounded counts: 960, 2.4k, 12k."""
     try:
         if text.endswith("k"):
-            return int(round(float(text[:-1]) * 1000))
-        return int(text)
-    except ValueError:
+            value = float(text[:-1]) * 1000
+            if not math.isfinite(value):
+                return 0
+            return min(int(round(value)), _COUNT_CAP)
+        return min(int(text), _COUNT_CAP)
+    except (ValueError, OverflowError):
         return 0
 
 
@@ -664,7 +825,7 @@ def load_sessions(path: Path) -> list[Session]:
     if path.suffix == ".json":
         try:
             doc = json.loads(text)
-        except ValueError:
+        except (ValueError, RecursionError):
             doc = None
         if isinstance(doc, dict) and isinstance(doc.get("messages"), list) \
                 and ("sessionId" in doc or "projectHash" in doc):
@@ -680,8 +841,8 @@ def load_sessions(path: Path) -> list[Session]:
             continue
         try:
             obj = json.loads(line)
-        except ValueError:
-            continue
+        except (ValueError, RecursionError):
+            continue  # truncated / non-JSON / absurdly nested line
         if isinstance(obj, dict):
             rows.append(obj)
 

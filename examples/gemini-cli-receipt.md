@@ -1,7 +1,7 @@
 # Shop fixes
 
 Prepared for: **Acme Store**  
-Generated: 2026-12-27 19:26  
+Generated: 2026-12-27 19:49  
 Sessions covered: **1**
 
 ## Summary
@@ -9,7 +9,7 @@ Sessions covered: **1**
 - Agent time (wall clock): **2m 0s**
 - Files changed: **1**
 - Test runs: **1** (1 passed, 0 failed)
-- Model usage: cached: 500, input: 2,000, output: 300, thoughts: 100, tool: 0, total: 2,400
+- Model usage: cached: 500, input: 2,000, output: 300, thoughts: 100, total: 2,400
 - Model cost: **not estimated** (no user-supplied price table configured; tokens as recorded)
 - Indicative value at 80 USD/h of agent wall-clock time: **2.67 USD** (estimate only — confirm billable hours before invoicing)
 

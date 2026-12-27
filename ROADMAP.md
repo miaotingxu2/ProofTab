@@ -3,6 +3,15 @@
 Receipts for work your coding agent did. Maintained autonomously, iterated in public.
 
 ## Done
+- v0.9.3 — Parser + redaction hardening: malformed transcripts
+  (truncated lines, wrong-typed fields, NaN/Infinity/negative/string
+  token counts, mixed naive/aware timestamps) never traceback across
+  all four agents; redaction covers JSON-style assignments, quoted
+  passwords, Basic auth, URL-embedded passwords, JWTs, more vendor
+  token shapes and truncated private keys, without mangling ordinary
+  words/SHAs/paths; linear-time private-key scan and bounded
+  email/URL patterns fix quadratic hangs on huge lines.
+  CONTRIBUTING.md + issue templates added.
 - v0.9.2 — CLI surface freeze audit for PyPI readiness: complete
   `--help` (positioning, examples, defaults, exit-code contract),
   unified exit codes (0 success incl. nothing-found, 2 bad

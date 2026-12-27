@@ -4,6 +4,45 @@ All notable changes to ProofTab are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.9.3] - 2026-12-27
+
+### Fixed
+- Parser hardening for damaged transcripts, all four agents:
+  truncated / non-JSON / absurdly nested lines are skipped;
+  wrong-typed fields (lists or dicts where payloads, models, tool
+  names, paths or counts belong) are ignored instead of crashing;
+  token counts are saned — strings, booleans, negatives, `NaN` and
+  `Infinity` (which Python's json accepts) never print as totals and
+  never raise; naive and timezone-aware timestamps can mix in one
+  transcript without a comparison crash; out-of-order and invalid
+  timestamps are tolerated; Aider's rounded counts are bounded.
+  Zero-valued usage counters are no longer recorded, so receipts stop
+  printing `tool: 0`-style noise.
+- Redaction (P0) gaps closed: JSON-style assignments
+  (`"api_key": "..."`), quoted passwords containing spaces,
+  `Authorization: Basic …`, passwords embedded in URLs
+  (`scheme://user:pass@host`), JWTs, and more vendor token shapes
+  (Stripe `sk_live_`, Slack `xoxb-`, Google `AIza…`, GitLab `glpat-`,
+  Hugging Face `hf_`, npm `npm_`, PyPI `pypi-`, AWS `ASIA…` session
+  keys, `sk-ant-`/`sk-proj-`), plus truncated private-key blocks
+  with no END line. Word boundaries stop false positives:
+  "risk-management-plan", commit SHAs, file paths and ordinary prose
+  stay readable.
+- Performance: private-key redaction is now a linear scan (a lazy
+  regex took >20 s on 2 MB of unterminated BEGIN headers; now
+  ~0.02 s), and the email/URL patterns use bounded quantifiers so a
+  megabyte single-token line (base64 blob in a prompt) no longer
+  backtracks quadratically and hangs the render. A 50k-line /
+  16 MB transcript loads in ~0.4 s.
+
+### Added
+- `CONTRIBUTING.md` (zero-dependency, local-first, honesty and
+  redaction-P0 rules; new agent formats need verifiable format
+  evidence and a synthetic fixture) and GitHub issue templates for
+  bug reports and feature requests. 79 unit tests (15 new:
+  malformed input per agent, adversarial redaction, performance
+  smoke).
+
 ## [0.9.2] - 2026-12-27
 
 ### Changed

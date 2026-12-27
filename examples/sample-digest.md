@@ -2,7 +2,7 @@
 
 Prepared for: **Acme Store**  
 Period: **2026-W52 (2026-12-21 to 2026-12-27)**  
-Generated: 2026-12-27 19:26  
+Generated: 2026-12-27 19:49  
 Sessions covered: **5**
 
 ## Week summary
@@ -11,7 +11,7 @@ Sessions covered: **5**
 - Files changed: **6**
 - Tests: **4 test run(s): 2 passed, 2 unknown result**
 - Sessions by agent: Aider ×2, Claude Code ×1, Codex ×1, Gemini CLI ×1
-- Model usage: cache_read_input_tokens: 9,000, cached: 500, cached_input_tokens: 8,000, input: 2,000, input_tokens: 27,400, output: 300, output_tokens: 5,712, thoughts: 100, tool: 0, total: 2,400, total_tokens: 15,000
+- Model usage: cache_read_input_tokens: 9,000, cached: 500, cached_input_tokens: 8,000, input: 2,000, input_tokens: 27,400, output: 300, output_tokens: 5,712, thoughts: 100, total: 2,400, total_tokens: 15,000
 - Model cost: **not estimated** (no user-supplied price table configured; tokens as recorded)
 - Indicative value at 80 USD/h of agent wall-clock time: 12.00 USD (estimate only)
 
