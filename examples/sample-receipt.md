@@ -1,7 +1,7 @@
 # Shop fixes — work receipt
 
 Prepared for: **Acme Store**  
-Generated: 2026-12-26 22:33  
+Generated: 2026-12-27 19:13  
 Sessions covered: **2**
 
 ## Summary
@@ -12,7 +12,7 @@ Sessions covered: **2**
 - Model usage: cache_read_input_tokens: 9,000, cached_input_tokens: 8,000, input_tokens: 24,000, output_tokens: 5,300, total_tokens: 15,000
 - Indicative value at 80 USD/h of agent wall-clock time: **9.33 USD** (estimate only — confirm billable hours before invoicing)
 
-## Session 1 — codex · 2026-12-26 18:00 → 2026-12-26 18:04 (4m 0s)
+## Session 1 — Codex · 2026-12-26 18:00 → 2026-12-26 18:04 (4m 0s)
 
 Project: `/home/dev/shop-api`  
 Model(s): gpt-6.3-astra  
@@ -35,7 +35,7 @@ Model(s): gpt-6.3-astra
 
 Fixed the checkout 500: null cart guard added, regression test passes.
 
-## Session 2 — claude · 2026-12-26 19:00 → 2026-12-26 19:03 (3m 0s)
+## Session 2 — Claude Code · 2026-12-26 19:00 → 2026-12-26 19:03 (3m 0s)
 
 Project: `/home/dev/shop-web`  
 Model(s): claude-sonnet-5  

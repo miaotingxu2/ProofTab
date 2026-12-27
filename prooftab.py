@@ -21,13 +21,14 @@ import io
 import json
 import os
 import re
+import subprocess
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 __version__ = VERSION
 
 # ---------------------------------------------------------------- redaction
@@ -89,6 +90,7 @@ class Session:
     tools: Counter = field(default_factory=Counter)
     usage: Counter = field(default_factory=Counter)   # token counters
     errors: list[str] = field(default_factory=list)
+    git_commits: list[dict] = field(default_factory=list)
 
     @property
     def duration(self) -> timedelta | None:
@@ -681,6 +683,128 @@ def discover(source: str = "all", days: int | None = None) -> list[Path]:
 
 # ----------------------------------------------------------------- rendering
 
+# ---------------------------------------------------------- git-aware receipts
+#
+# Receipts and digests optionally list the commits that landed in the
+# session's project repository during the session window (digest: the
+# whole period), via the system git binary, read-only (`git log` only,
+# never writes to the repo). Honesty rule: these are *every* commit in
+# that repo in the window, matched by commit time — ProofTab does not
+# claim the agent made them. Any failure (no git binary, not a repo,
+# missing directory, timeout) degrades silently to no git section;
+# `--no-git` (or `git = false` in a profile) turns it off entirely.
+
+_GIT_TIMEOUT_SECONDS = 5
+_GIT_MAX_COMMITS = 100
+_GIT_NOTE = ("Commits listed are every commit in the project "
+             "repository during the window, matched by commit time; "
+             "they are not claimed to be made by the agent. "
+             "Use --no-git to omit them.")
+
+
+def git_commits_in_window(cwd: str, since: datetime | None,
+                          until: datetime | None) -> list[dict]:
+    """Commits in the repo containing `cwd` with commit time inside
+    [since, until], oldest first. [] on any problem, never raises."""
+    if not cwd or since is None:
+        return []
+    until = until or since
+    if until < since:
+        since, until = until, since
+    try:
+        path = Path(cwd).expanduser()
+        if not path.is_dir():
+            return []
+    except (OSError, RuntimeError):
+        return []
+    # Record separator first: --numstat lines follow each header, so
+    # splitting on \x1e yields "header + its numstat" per chunk.
+    fmt = "%x1e%H%x1f%h%x1f%cI%x1f%an%x1f%ae%x1f%s"
+    args = ["git", "--no-pager", "-C", str(path), "log", "--no-color",
+            "--since=" + since.isoformat(),
+            "--until=" + until.isoformat(),
+            "--max-count=" + str(_GIT_MAX_COMMITS),
+            "--pretty=format:" + fmt, "--numstat"]
+    env = dict(os.environ)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    try:
+        proc = subprocess.run(args, capture_output=True, text=True,
+                              timeout=_GIT_TIMEOUT_SECONDS, env=env)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if proc.returncode != 0:
+        return []
+    commits = []
+    for record in proc.stdout.split("\x1e"):
+        lines = [ln for ln in record.splitlines() if ln.strip()]
+        if not lines:
+            continue
+        fields = lines[0].split("\x1f")
+        if len(fields) != 6:
+            continue
+        sha, short, committed, author, email, subject = fields
+        files = insertions = deletions = 0
+        for stat in lines[1:]:
+            parts = stat.split("\t")
+            if len(parts) < 3:
+                continue
+            files += 1
+            if parts[0].isdigit():
+                insertions += int(parts[0])
+            if parts[1].isdigit():
+                deletions += int(parts[1])
+        commits.append({
+            "sha": sha, "short_sha": short, "committed_at": committed,
+            "author_name": author, "author_email": email,
+            "subject": subject, "files_changed": files,
+            "insertions": insertions, "deletions": deletions,
+        })
+    commits.sort(key=lambda c: c["committed_at"])
+    return commits
+
+
+def attach_git_commits(sessions: list[Session]) -> None:
+    """Fill each session's git_commits from its project directory and
+    start/end window (cached per directory+window)."""
+    cache: dict[tuple, list[dict]] = {}
+    for s in sessions:
+        if not s.cwd or s.started is None:
+            s.git_commits = []
+            continue
+        key = (s.cwd, s.started.isoformat(),
+               (s.ended or s.started).isoformat())
+        if key not in cache:
+            cache[key] = git_commits_in_window(
+                s.cwd, s.started, s.ended or s.started)
+        s.git_commits = cache[key]
+
+
+def _commit_to_dict(commit: dict, mode: str = "client") -> dict:
+    client = mode == "client"
+    clean = (lambda t: redact(t, emails=client))
+    out = dict(commit)
+    out["subject"] = clean(commit["subject"])
+    out["author_name"] = clean(commit["author_name"])
+    out["author_email"] = clean(commit["author_email"])
+    return out
+
+
+def _commit_line(commit: dict, mode: str = "client") -> str:
+    c = _commit_to_dict(commit, mode)
+    when = _fmt_ts(parse_ts(c["committed_at"]))
+    return (f"`{c['short_sha']}` {when} — {_short(c['subject'], 160)} "
+            f"({c['author_name']}, {c['files_changed']} file(s), "
+            f"+{c['insertions']}/-{c['deletions']})")
+
+
+def _unique_commits(sessions: list[Session]) -> list[dict]:
+    seen: dict[str, dict] = {}
+    for s in sessions:
+        for c in s.git_commits:
+            seen.setdefault(c["sha"], c)
+    return sorted(seen.values(), key=lambda c: c["committed_at"])
+
+
 def _fmt_duration(d: timedelta | None) -> str:
     if d is None:
         return "unknown"
@@ -721,6 +845,7 @@ def session_to_dict(s: Session, mode: str = "client") -> dict:
         "tools": dict(s.tools),
         "usage": dict(s.usage),
         "errors": [clean(e) for e in s.errors],
+        "git_commits": [_commit_to_dict(c, mode) for c in s.git_commits],
         "final_message": clean(s.assistant_messages[-1]) if s.assistant_messages else "",
     }
 
@@ -762,6 +887,12 @@ def render_markdown(sessions: list[Session], mode: str = "client",
     if total_usage:
         bits = ", ".join(f"{k}: {v:,}" for k, v in sorted(total_usage.items()))
         out.append(f"- Model usage: {bits}")
+    all_commits = _unique_commits(sessions)
+    if all_commits:
+        ins = sum(c["insertions"] for c in all_commits)
+        dels = sum(c["deletions"] for c in all_commits)
+        out.append(f"- Commits in session windows: **{len(all_commits)}** "
+                   f"(+{ins}/-{dels})")
     if billable_hours is not None and rate:
         out.append(f"- Billable: **{billable_hours:g} h × {rate:g} {currency} "
                    f"= {billable_hours * rate:,.2f} {currency}**")
@@ -799,6 +930,12 @@ def render_markdown(sessions: list[Session], mode: str = "client",
                 suffix = f" (×{n})" if n > 1 else ""
                 out.append(f"- `{path}`{suffix}")
             out.append("")
+        if s.git_commits:
+            out.append("### Commits in this window")
+            out.append("")
+            for c in s.git_commits:
+                out.append(f"- {_commit_line(c, mode)}")
+            out.append("")
         if s.commands:
             out.append("### Commands run")
             out.append("")
@@ -826,6 +963,8 @@ def render_markdown(sessions: list[Session], mode: str = "client",
             out.append("")
 
     out.append("---")
+    if all_commits:
+        out.append(_GIT_NOTE)
     out.append("Generated locally from agent session transcripts. "
                "Secrets and email addresses are redacted"
                + (" in client mode." if client else " (emails kept in internal mode)."))
@@ -976,6 +1115,19 @@ def render_html(sessions: list[Session], mode: str = "client",
                 for path, n in s.files_changed.most_common())
             out.append('<div class="row"><div class="k">Files</div>'
                        f'<div class="v">{files}</div></div>')
+        if s.git_commits:
+            lines = []
+            for c in s.git_commits:
+                cd = _commit_to_dict(c, mode)
+                when = _fmt_ts(parse_ts(cd["committed_at"]))
+                lines.append(
+                    f"<code>{esc(cd['short_sha'])}</code> {esc(when)} — "
+                    + esc(_short(cd["subject"], 160))
+                    + f" ({esc(cd['author_name'])}, "
+                    f"{cd['files_changed']} file(s), "
+                    f"+{cd['insertions']}/-{cd['deletions']})")
+            out.append('<div class="row"><div class="k">Commits</div>'
+                       '<div class="v">' + "<br>".join(lines) + "</div></div>")
         if s.commands:
             shown_cmds = s.commands if not client else \
                 [c for c in s.commands if c.is_test] or s.commands[:10]
@@ -1005,6 +1157,8 @@ def render_html(sessions: list[Session], mode: str = "client",
     if rate and billable_hours is None:
         out.append('<div class="foot">* Estimate only \u2014 confirm billable hours '
                    "before invoicing. Agent wall-clock time is not billable time.</div>")
+    if _unique_commits(sessions):
+        out.append(f'<div class="foot">{esc(_GIT_NOTE)}</div>')
     out.append('<div class="sign">Generated locally from agent session transcripts'
                " \u00b7 Secrets and email addresses "
                + ("redacted in client mode" if client else "redacted (emails kept in internal mode)")
@@ -1018,7 +1172,8 @@ def render_csv(sessions: list[Session]) -> str:
     w = csv.writer(buf)
     w.writerow(["source", "session_id", "started", "ended", "duration_min",
                 "project_dir", "models", "prompts", "files_changed",
-                "commands", "test_runs", "input_tokens", "output_tokens"])
+                "commands", "test_runs", "input_tokens", "output_tokens",
+                "git_commits", "git_insertions", "git_deletions"])
     for s in sessions:
         w.writerow([
             s.source, s.session_id,
@@ -1028,6 +1183,9 @@ def render_csv(sessions: list[Session]) -> str:
             s.cwd, ";".join(s.models), len(s.prompts),
             len(s.files_changed), len(s.commands), len(s.tests_run),
             s.usage.get("input_tokens", ""), s.usage.get("output_tokens", ""),
+            len(s.git_commits),
+            sum(c["insertions"] for c in s.git_commits),
+            sum(c["deletions"] for c in s.git_commits),
         ])
     return buf.getvalue()
 
@@ -1140,16 +1298,19 @@ def build_digest(sessions: list[Session], start: date, end: date,
                  label: str = "", mode: str = "client",
                  client_name: str = "", project_name: str = "",
                  rate: float | None = None, currency: str = "USD",
-                 billable_hours: float | None = None) -> dict:
+                 billable_hours: float | None = None,
+                 git: bool = True) -> dict:
     """Group sessions by local calendar day inside [start, end)."""
     by_day: dict[date, list[dict]] = {}
     undated = 0
+    included: list[Session] = []
     for s in sessions:
         if s.started is None:
             undated += 1
             continue
         day = s.started.astimezone().date()
         if start <= day < end:
+            included.append(s)
             by_day.setdefault(day, []).append(_session_brief(s, mode))
     days = []
     all_briefs: list[dict] = []
@@ -1167,6 +1328,23 @@ def build_digest(sessions: list[Session], start: date, end: date,
         days.append(entry)
         day += timedelta(days=1)
     totals = _totals(all_briefs)
+    git_commits: list[dict] = []
+    if git:
+        since = datetime.combine(start, time.min).astimezone()
+        until = datetime.combine(end, time.min).astimezone() \
+            - timedelta(seconds=1)
+        seen: dict[str, dict] = {}
+        for cwd in sorted({s.cwd for s in included if s.cwd}):
+            for c in git_commits_in_window(cwd, since, until):
+                seen.setdefault(c["sha"], c)
+        git_commits = [_commit_to_dict(c, mode) for c in
+                       sorted(seen.values(),
+                              key=lambda c: c["committed_at"])]
+    totals["commits"] = len(git_commits)
+    totals["commit_insertions"] = sum(c["insertions"]
+                                       for c in git_commits)
+    totals["commit_deletions"] = sum(c["deletions"]
+                                      for c in git_commits)
     if billable_hours is not None and rate:
         value = {"kind": "billable", "amount": round(billable_hours * rate, 2),
                  "currency": currency, "rate": rate,
@@ -1200,6 +1378,8 @@ def build_digest(sessions: list[Session], start: date, end: date,
         "generated": datetime.now().astimezone().strftime("%Y-%m-%d %H:%M"),
         "totals": totals,
         "value": value,
+        "git_commits": git_commits,
+        "git_note": _GIT_NOTE if git_commits else "",
         "days": days,
         "undated_sessions_excluded": undated,
         "footnote": footnote,
@@ -1244,6 +1424,9 @@ def render_digest_markdown(digest: dict) -> str:
     if t["usage"]:
         bits = ", ".join(f"{k}: {v:,}" for k, v in t["usage"].items())
         out.append(f"- Model usage: {bits}")
+    if digest.get("git_commits"):
+        out.append(f"- Commits in this period: **{t['commits']}** "
+                   f"(+{t['commit_insertions']}/-{t['commit_deletions']})")
     line = _value_line(digest)
     if line:
         out.append(f"- {line}")
@@ -1296,7 +1479,15 @@ def render_digest_markdown(digest: dict) -> str:
             if b["outcome"]:
                 out.append(f"  - Outcome: {b['outcome']}")
         out.append("")
+    if digest.get("git_commits"):
+        out.append("## Commits in this period")
+        out.append("")
+        for c in digest["git_commits"]:
+            out.append(f"- {_commit_line(c, digest['mode'])}")
+        out.append("")
     out.append("---")
+    if digest.get("git_note"):
+        out.append(digest["git_note"])
     out.append(digest["footnote"])
     out.append("Generated locally from agent session transcripts. "
                "Secrets and email addresses are redacted"
@@ -1410,6 +1601,21 @@ def render_digest_html(digest: dict) -> str:
                 out.append('<div class="row"><div class="k">Outcome</div>'
                            f'<div class="v">{esc(b["outcome"])}</div></div>')
         out.append("</section>")
+    if digest.get("git_commits"):
+        out.append("<h2>Commits in this period</h2>")
+        out.append('<section class="session">')
+        for c in digest["git_commits"]:
+            when = _fmt_ts(parse_ts(c["committed_at"]))
+            out.append(
+                '<div class="row"><div class="k">Commit</div>'
+                f'<div class="v"><code>{esc(c["short_sha"])}</code> '
+                f'{esc(when)} — {esc(_short(c["subject"], 160))} '
+                f'({esc(c["author_name"])}, {c["files_changed"]} '
+                f'file(s), +{c["insertions"]}/-{c["deletions"]})'
+                "</div></div>")
+        out.append("</section>")
+    if digest.get("git_note"):
+        out.append(f'<div class="foot">{esc(digest["git_note"])}</div>')
     out.append(f'<div class="foot">{esc(digest["footnote"])}</div>')
     out.append('<div class="sign">Generated locally from agent session '
                "transcripts · Secrets and email addresses "
@@ -1438,7 +1644,8 @@ def render_digest_html(digest: dict) -> str:
 # [defaults]. Billable hours are deliberately NOT a profile setting:
 # they are confirmed per receipt, never preset.
 
-_PROFILE_KEYS = ("client", "project", "rate", "currency", "mode", "format")
+_PROFILE_KEYS = ("client", "project", "rate", "currency", "mode", "format",
+                 "git")
 _PROFILE_MODES = ("client", "internal")
 _PROFILE_FORMATS = ("md", "html", "json", "csv")
 
@@ -1557,6 +1764,10 @@ def _validate_profile(name: str, values) -> dict:
                 raise ConfigError(f"[{name}] format must be one of "
                                   + ", ".join(_PROFILE_FORMATS))
             out[key] = value
+        elif key == "git":
+            if not isinstance(value, bool):
+                raise ConfigError(f"[{name}] git must be true or false")
+            out[key] = value
         else:  # client / project / currency: non-empty strings
             if not isinstance(value, str) or not value.strip():
                 raise ConfigError(f"[{name}] {key} must be a non-empty string")
@@ -1617,6 +1828,10 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--currency", default=None)
         p.add_argument("--billable-hours", type=float, default=None,
                        help="confirmed billable hours (overrides the estimate)")
+        p.add_argument("--git", action=argparse.BooleanOptionalAction,
+                       default=None,
+                       help="list repo commits in the session window "
+                            "(default on; --no-git omits them)")
         p.add_argument("--out", default="", help="write to this file instead of stdout")
 
     p_file = sub.add_parser("file", help="receipt for specific session file(s)")
@@ -1694,7 +1909,8 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         for key, builtin in (("format", "md"), ("mode", "client"),
                              ("client", ""), ("project", ""),
-                             ("rate", None), ("currency", "USD")):
+                             ("rate", None), ("currency", "USD"),
+                             ("git", True)):
             if getattr(args, key) is None:
                 setattr(args, key, settings.get(key, builtin))
 
@@ -1734,7 +1950,8 @@ def main(argv: list[str] | None = None) -> int:
                               mode=args.mode, client_name=args.client,
                               project_name=args.project, rate=args.rate,
                               currency=args.currency,
-                              billable_hours=args.billable_hours)
+                              billable_hours=args.billable_hours,
+                              git=args.git)
         if args.format == "json":
             text = json.dumps(digest, ensure_ascii=False, indent=2)
         elif args.format == "html":
@@ -1771,6 +1988,8 @@ def main(argv: list[str] | None = None) -> int:
     sessions.sort(key=lambda s: s.started or datetime.min.replace(tzinfo=timezone.utc))
     if args.cmd == "latest":
         sessions = sessions[-args.count:]
+    if args.git:
+        attach_git_commits(sessions)
 
     if args.format == "json":
         text = json.dumps([session_to_dict(s, args.mode) for s in sessions],

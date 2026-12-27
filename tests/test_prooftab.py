@@ -444,6 +444,176 @@ class WeeklyDigest(unittest.TestCase):
             self.assertIn("prooftab:", err.getvalue())
 
 
+@unittest.skipUnless(shutil.which("git"), "git binary required")
+class GitAware(unittest.TestCase):
+    """Real temp repo: commits before/inside/after the session window."""
+
+    def _git(self, repo, *args, when=None):
+        import subprocess
+        env = dict(os.environ)
+        if when is not None:
+            stamp = when.astimezone().isoformat()
+            env["GIT_AUTHOR_DATE"] = stamp
+            env["GIT_COMMITTER_DATE"] = stamp
+        subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.name=Dev Example",
+             "-c", "user.email=dev@example.com",
+             "-c", "commit.gpgsign=false"] + list(args),
+            check=True, capture_output=True, text=True, env=env)
+
+    def _commit(self, repo, when, subject, files):
+        for name, content in files.items():
+            (repo / name).write_text(content, encoding="utf-8")
+        self._git(repo, "add", "-A")
+        self._git(repo, "commit", "-q", "-m", subject, when=when)
+
+    def setUp(self):
+        from datetime import datetime
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.repo = Path(self.tmp.name) / "repo"
+        self.repo.mkdir()
+        self._git(self.repo, "init", "-q", "-b", "main")
+        self._commit(self.repo, datetime(2026, 12, 21, 9, 0),
+                     "before window", {"a.py": "x = 1\n"})
+        self._commit(
+            self.repo, datetime(2026, 12, 21, 10, 15),
+            "fix checkout api_key=sk-EXAMPLEKEY1234567890 "
+            "ping dev@example.com",
+            {"a.py": "x = 1\ny = 2\nz = 3\n", "b.py": "w = 4\n"})
+        self._commit(self.repo, datetime(2026, 12, 21, 12, 0),
+                     "after window", {"b.py": "w = 5\n"})
+
+    def _session(self):
+        from datetime import datetime, timedelta
+        s = receipt.Session(source="codex", path="x",
+                            cwd=str(self.repo))
+        s.started = datetime(2026, 12, 21, 10, 0).astimezone()
+        s.ended = s.started + timedelta(hours=1)
+        s.prompts = ["Fix checkout"]
+        s.assistant_messages = ["Done."]
+        return s
+
+    def test_window_filter_and_diffstat(self):
+        s = self._session()
+        receipt.attach_git_commits([s])
+        self.assertEqual(len(s.git_commits), 1)
+        c = s.git_commits[0]
+        self.assertIn("fix checkout", c["subject"])
+        self.assertEqual(c["files_changed"], 2)
+        self.assertEqual(c["insertions"], 3)
+        self.assertEqual(c["deletions"], 0)
+        self.assertEqual(len(c["short_sha"]), 7)
+
+    def test_rendering_and_redaction_all_formats(self):
+        s = self._session()
+        receipt.attach_git_commits([s])
+        md = receipt.render_markdown([s], mode="client")
+        self.assertIn("### Commits in this window", md)
+        self.assertIn("Commits in session windows: **1**", md)
+        self.assertIn("not claimed to be made by the agent", md)
+        self.assertNotIn("EXAMPLEKEY1234567890", md)
+        self.assertNotIn("dev@example.com", md)
+        html_out = receipt.render_html([s], mode="client")
+        self.assertIn("Commits", html_out)
+        self.assertNotIn("EXAMPLEKEY1234567890", html_out)
+        self.assertNotIn("dev@example.com", html_out)
+        data = receipt.session_to_dict(s, mode="client")
+        self.assertEqual(data["git_commits"][0]["author_email"],
+                         "[REDACTED_EMAIL]")
+        self.assertNotIn("EXAMPLEKEY1234567890",
+                         data["git_commits"][0]["subject"])
+        internal = receipt.session_to_dict(s, mode="internal")
+        self.assertEqual(internal["git_commits"][0]["author_email"],
+                         "dev@example.com")
+        self.assertNotIn("EXAMPLEKEY1234567890",
+                         internal["git_commits"][0]["subject"])
+        csv_out = receipt.render_csv([s])
+        self.assertIn("git_commits,git_insertions,git_deletions", csv_out)
+        self.assertTrue(csv_out.strip().endswith(",1,3,0"))
+
+    def test_degrades_silently(self):
+        from datetime import datetime
+        start = datetime(2026, 12, 21, 10, 0).astimezone()
+        plain = Path(self.tmp.name) / "plain"
+        plain.mkdir()
+        empty = Path(self.tmp.name) / "empty"
+        empty.mkdir()
+        self._git(empty, "init", "-q", "-b", "main")
+        for cwd in ("", str(plain), str(empty),
+                    str(Path(self.tmp.name) / "missing")):
+            self.assertEqual(
+                receipt.git_commits_in_window(cwd, start, start), [],
+                cwd)
+        s = self._session()
+        s.cwd = str(plain)
+        receipt.attach_git_commits([s])
+        self.assertEqual(s.git_commits, [])
+        self.assertNotIn("Commits in this window",
+                         receipt.render_markdown([s]))
+        import subprocess
+        with unittest.mock.patch.object(
+                receipt.subprocess, "run",
+                side_effect=subprocess.TimeoutExpired("git", 5)):
+            self.assertEqual(receipt.git_commits_in_window(
+                str(self.repo), start, start), [])
+
+    def test_digest_period_commits_and_opt_out(self):
+        from datetime import date
+        start, end, label = receipt.digest_window(week="2026-W52")
+        d = receipt.build_digest([self._session()], start, end,
+                                 label=label)
+        # whole period: all three commits that day, deduped by sha
+        self.assertEqual(d["totals"]["commits"], 3)
+        self.assertEqual(len(d["git_commits"]), 3)
+        md = receipt.render_digest_markdown(d)
+        self.assertIn("## Commits in this period", md)
+        self.assertNotIn("dev@example.com", md)
+        self.assertNotIn("EXAMPLEKEY1234567890", md)
+        html_out = receipt.render_digest_html(d)
+        self.assertIn("Commits in this period", html_out)
+        self.assertNotIn("dev@example.com", html_out)
+        off = receipt.build_digest([self._session()], start, end,
+                                   label=label, git=False)
+        self.assertEqual(off["git_commits"], [])
+        self.assertEqual(off["totals"]["commits"], 0)
+        self.assertNotIn("Commits in this period",
+                         receipt.render_digest_markdown(off))
+        self.assertEqual(date(2026, 12, 21), start)
+
+    def test_cli_no_git_and_profile_opt_out(self):
+        s = self._session()
+        lines = [
+            {"timestamp": s.started.isoformat(), "type": "session_meta",
+             "payload": {"id": "git-test", "cwd": str(self.repo)}},
+            {"timestamp": s.ended.isoformat(), "type": "event_msg",
+             "payload": {"type": "agent_message", "message": "Done."}},
+        ]
+        session_file = Path(self.tmp.name) / "session.jsonl"
+        session_file.write_text(
+            "\n".join(json.dumps(x) for x in lines), encoding="utf-8")
+        cfg = Path(self.tmp.name) / "prooftab.toml"
+        cfg.write_text("[profiles.nogit]\ngit = false\n",
+                       encoding="utf-8")
+
+        def run(*extra):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = receipt.main(
+                    ["file", str(session_file), "--config", str(cfg)]
+                    + list(extra))
+            self.assertEqual(code, 0)
+            return out.getvalue()
+
+        self.assertIn("Commits in this window", run())
+        self.assertNotIn("Commits in this window", run("--no-git"))
+        self.assertNotIn("Commits in this window",
+                         run("--profile", "nogit"))
+        # explicit --git overrides the profile opt-out
+        self.assertIn("Commits in this window",
+                      run("--profile", "nogit", "--git"))
+
+
 class Version(unittest.TestCase):
     def test_version_flag(self):
         out = io.StringIO()

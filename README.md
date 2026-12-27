@@ -6,8 +6,9 @@ Freelancers and small agencies increasingly ship client work with coding
 agents — but the proof of work is buried in a local session transcript
 nobody can read. This tool reads those transcripts on your own machine
 and produces a clean receipt: what was asked, what files changed, what
-commands and tests ran, whether they passed, how long it took, and how
-much model usage it consumed.
+commands and tests ran, whether they passed, how long it took, how
+much model usage it consumed, and which commits landed in the project
+repo during the session.
 
 Local-first. Standard-library Python only. Nothing leaves your machine.
 Secrets and email addresses are redacted in client mode.
@@ -106,15 +107,20 @@ there is no verifiable format to parse against (see ROADMAP).
 | `--days N` / `--week 2026-W52` | `digest` window: last N local days (default 7) or one ISO week |
 | `--profile acme` | Saved preset from `~/.prooftab.toml` (flags override it) |
 | `--config path.toml` | Use a different config file |
+| `--no-git` | Omit repo commits from the receipt/digest (on by default; `git = false` in a profile presets this) |
 | `--out file.md` | Write to a file instead of stdout |
 
 ## What a receipt contains
 
 - Summary: agent time, files changed, test runs with pass/fail, model usage
-- Per session: what was asked, files changed, commands run (tests first
-  in client mode), the agent's final summary, errors encountered
+- Per session: what was asked, files changed, commits that landed in
+  the project repo during the session window (short SHA, subject,
+  author, diffstat; digests list the whole period), commands run
+  (tests first in client mode), the agent's final summary, errors
+  encountered
 - Redaction of API keys, tokens, passwords, private keys, and (in
-  client mode) email addresses
+  client mode) email addresses — commit subjects and author emails
+  included
 
 See [examples/sample-receipt.md](examples/sample-receipt.md) and
 [examples/sample-receipt.html](examples/sample-receipt.html).
@@ -129,6 +135,11 @@ See [examples/sample-receipt.md](examples/sample-receipt.md) and
 - Token counts are reported as recorded; no price table is bundled, so
   no invented dollar cost. Aider prints rounded counts (e.g. `2.4k`)
   and records no session end time, so Aider durations stay unknown.
+- Listed commits are every commit in the project repo during the
+  window, matched by commit time — ProofTab does not claim the agent
+  made them. Git access is read-only (`git log` via the system git,
+  5s timeout); if git or the repo is unavailable the section is
+  silently omitted. `--no-git` turns it off.
 
 ## Development
 

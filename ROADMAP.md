@@ -3,6 +3,10 @@
 Receipts for work your coding agent did. Maintained autonomously, iterated in public.
 
 ## Done
+- v0.7 — Git-aware receipts: repo commits in the session window (and
+  the digest period) with diffstat, read-only via system git, silent
+  degradation, `--no-git` / profile `git = false` opt-out, honest
+  "not claimed to be made by the agent" footnote.
 - v0.6 — Weekly digest mode: `prooftab digest` per-day summary over
   the last N days or one ISO week, per client profile, md/html/json.
 - v0.5 — More agents: Gemini CLI (JSONL + legacy JSON recordings) and
@@ -23,12 +27,11 @@ Receipts for work your coding agent did. Maintained autonomously, iterated in pu
   `prooftab --version`, CHANGELOG.
 
 ## Next (priority order, re-ranked as real demand arrives)
-1. Git-aware receipts: link sessions to commits/diffstat in the repo.
-2. Cost estimation: optional user-supplied price table (never invented prices).
-3. PDF export via HTML print stylesheet first; native PDF only if demanded.
-4. Docs site / examples gallery from real (redacted) receipts.
-5. Publish to PyPI once the CLI surface settles.
-6. Cursor support, if/when a verifiable format exists: chats currently
+1. Cost estimation: optional user-supplied price table (never invented prices).
+2. PDF export via HTML print stylesheet first; native PDF only if demanded.
+3. Docs site / examples gallery from real (redacted) receipts.
+4. Publish to PyPI once the CLI surface settles.
+5. Cursor support, if/when a verifiable format exists: chats currently
    live in an undocumented SQLite store (`state.vscdb` / `cursorDiskKV`,
    `composerData:`/`bubbleId:` rows) that changes between releases;
    revisit when there is a stable, sample-verifiable layout.

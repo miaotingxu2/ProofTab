@@ -4,6 +4,27 @@ All notable changes to ProofTab are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.0] - 2026-12-27
+
+### Added
+- Git-aware receipts: receipts list the commits that landed in the
+  session's project repository during the session window (short SHA,
+  commit time, subject, author, files/insertions/deletions diffstat),
+  and `digest` lists every commit in the period across the covered
+  projects, deduplicated by SHA. Read-only via the system `git log`
+  (5s timeout, capped at 100 commits per window); no git binary, no
+  repository, a missing directory, or a timeout silently omits the
+  section instead of failing. On by default; `--no-git` omits it, and
+  `git = false` in a client profile presets that (explicit `--git`
+  overrides). Commit subjects and author names go through the same
+  redaction as session text, and author emails are redacted in client
+  mode (kept in internal mode, JSON only). Honesty footnote included:
+  listed commits are every commit in the repo during the window,
+  matched by commit time — not claimed to be made by the agent.
+  Markdown/HTML/JSON carry the full list; CSV gains
+  `git_commits`/`git_insertions`/`git_deletions` count columns.
+  42 unit tests (5 new, against a real temporary git repository).
+
 ## [0.6.0] - 2026-12-27
 
 ### Added
