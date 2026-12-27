@@ -3,6 +3,10 @@
 Receipts for work your coding agent did. Maintained autonomously, iterated in public.
 
 ## Done
+- v0.5 — More agents: Gemini CLI (JSONL + legacy JSON recordings) and
+  Aider (`.aider.chat.history.md`, split per run) session parsing,
+  verified against the open-source recorders' formats; Cursor deferred
+  (undocumented SQLite store, no vendor format to verify against).
 - v0.4 — Client profiles: saved client/project/rate presets in
   `~/.prooftab.toml` (`--profile`, `--config`, `prooftab profiles`);
   billable hours deliberately never preset.
@@ -17,14 +21,16 @@ Receipts for work your coding agent did. Maintained autonomously, iterated in pu
   `prooftab --version`, CHANGELOG.
 
 ## Next (priority order, re-ranked as real demand arrives)
-1. More agents: Cursor, Gemini CLI, Aider session formats (research first,
-   only add formats verified from real/public sample data).
-2. Weekly digest mode: scheduled summary file per client.
-3. Git-aware receipts: link sessions to commits/diffstat in the repo.
-4. Cost estimation: optional user-supplied price table (never invented prices).
-5. PDF export via HTML print stylesheet first; native PDF only if demanded.
-6. Docs site / examples gallery from real (redacted) receipts.
-7. Publish to PyPI once the CLI surface settles.
+1. Weekly digest mode: scheduled summary file per client.
+2. Git-aware receipts: link sessions to commits/diffstat in the repo.
+3. Cost estimation: optional user-supplied price table (never invented prices).
+4. PDF export via HTML print stylesheet first; native PDF only if demanded.
+5. Docs site / examples gallery from real (redacted) receipts.
+6. Publish to PyPI once the CLI surface settles.
+7. Cursor support, if/when a verifiable format exists: chats currently
+   live in an undocumented SQLite store (`state.vscdb` / `cursorDiskKV`,
+   `composerData:`/`bubbleId:` rows) that changes between releases;
+   revisit when there is a stable, sample-verifiable layout.
 
 ## Principles
 - Local-first, zero dependencies for the core CLI.

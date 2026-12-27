@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """ProofTab.
 
-Turn local Codex / Claude Code session transcripts (JSONL) into a
+Turn local coding-agent session transcripts (Codex, Claude Code,
+Gemini CLI, Aider) into a
 client-ready work receipt: what was asked, what changed, what was run,
 what passed, and how much model usage it took.
 
@@ -26,7 +27,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 __version__ = VERSION
 
 # ---------------------------------------------------------------- redaction
@@ -73,7 +74,7 @@ class Command:
 
 @dataclass
 class Session:
-    source: str                       # "codex" | "claude" | "unknown"
+    source: str                       # codex|claude|gemini|aider|unknown
     path: str
     session_id: str = ""
     cwd: str = ""
@@ -286,19 +287,293 @@ def _parse_claude(session: Session, rows: list[dict]) -> None:
                 session.assistant_messages.append(content)
 
 
-def load_session(path: Path) -> Session:
-    rows: list[dict] = []
-    with path.open(encoding="utf-8", errors="replace") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
+
+def _gemini_text(content) -> str:
+    """Text of a Gemini PartListUnion; tool results and thoughts excluded."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, dict):
+        content = [content]
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            if isinstance(part, str):
+                parts.append(part)
+            elif isinstance(part, dict) and isinstance(part.get("text"), str) \
+                    and not part.get("thought"):
+                parts.append(part["text"])
+        return "\n".join(x for x in parts if x)
+    return ""
+
+
+def _gemini_is_tool_result(content) -> bool:
+    if isinstance(content, dict):
+        content = [content]
+    return isinstance(content, list) and any(
+        isinstance(part, dict) and "functionResponse" in part
+        for part in content)
+
+
+def _fold_gemini(rows: list[dict]) -> tuple[dict, list[dict]]:
+    """Fold a Gemini CLI recording the way its own loader does.
+
+    Current format is JSONL: line 1 is session metadata, then message
+    records (a message is re-appended in full when it changes, same id,
+    latest wins), plus $set / $patch / $rewindTo mutation lines.
+    Legacy format is one JSON object with a messages array (handled by
+    the caller). Format verified from the open-source recorder
+    (chatRecordingService) and public format write-ups, 2026-12.
+    """
+    meta: dict = {}
+    order: list[str] = []
+    messages: dict[str, dict] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if "$set" in row and isinstance(row["$set"], dict):
+            updates = row["$set"]
+            if isinstance(updates.get("messages"), list):
+                order, messages = [], {}
+                for msg in updates["messages"]:
+                    if isinstance(msg, dict) and msg.get("id"):
+                        if msg["id"] not in messages:
+                            order.append(msg["id"])
+                        messages[msg["id"]] = msg
+            else:
+                meta.update(updates)
+        elif "$patch" in row and isinstance(row["$patch"], dict):
+            for upd in row["$patch"].get("updates") or []:
+                if not isinstance(upd, dict):
+                    continue
+                msg = messages.get(upd.get("id"))
+                if msg is None:
+                    continue
+                if "content" in upd:
+                    msg["content"] = upd["content"]
+                for tc_patch in upd.get("toolCalls") or []:
+                    if not isinstance(tc_patch, dict):
+                        continue
+                    for tc in msg.get("toolCalls") or []:
+                        if isinstance(tc, dict) and tc.get("id") == tc_patch.get("id") \
+                                and "result" in tc_patch:
+                            tc["result"] = tc_patch["result"]
+            for rid in row["$patch"].get("removeIds") or []:
+                messages.pop(rid, None)
+                if rid in order:
+                    order.remove(rid)
+        elif "$rewindTo" in row:
+            target = row["$rewindTo"]
+            if target in order:
+                for rid in order[order.index(target):]:
+                    messages.pop(rid, None)
+                order = order[:order.index(target)]
+        elif row.get("type") in ("user", "gemini", "info", "error", "warning") \
+                and "content" in row:
+            mid = str(row.get("id") or len(order))
+            if mid not in messages:
+                order.append(mid)
+            messages[mid] = row
+        elif "sessionId" in row or "projectHash" in row:
+            meta.update(row)
+    return meta, [messages[mid] for mid in order if mid in messages]
+
+
+def _parse_gemini(session: Session, meta: dict, messages: list[dict],
+                  path: Path) -> None:
+    session.session_id = str(meta.get("sessionId") or "")
+    session.touch_time(parse_ts(meta.get("startTime")))
+    session.touch_time(parse_ts(meta.get("lastUpdated")))
+    # ~/.gemini/tmp/<project>/chats/session-*.jsonl; the project slug
+    # folder holds a .project_root marker with the real working dir.
+    try:
+        marker = path.parent.parent / ".project_root"
+        if marker.is_file():
+            session.cwd = marker.read_text(
+                encoding="utf-8", errors="replace").strip()
+    except OSError:
+        pass
+    for msg in messages:
+        session.touch_time(parse_ts(msg.get("timestamp")))
+        mtype = msg.get("type", "")
+        if mtype == "user":
+            if _gemini_is_tool_result(msg.get("content")):
+                continue  # tool result, not a human prompt
+            text = _gemini_text(msg.get("content"))
+            if text:
+                session.prompts.append(text)
+        elif mtype == "gemini":
+            if msg.get("model"):
+                session.models[str(msg["model"])] += 1
+            tokens = msg.get("tokens")
+            if isinstance(tokens, dict):
+                for k, v in tokens.items():
+                    if isinstance(v, (int, float)):
+                        session.usage[k] += int(v)
+            text = _gemini_text(msg.get("content"))
+            if text:
+                session.assistant_messages.append(text)
+            for tc in msg.get("toolCalls") or []:
+                if not isinstance(tc, dict):
+                    continue
+                name = str(tc.get("name") or "tool")
+                session.tools[name] += 1
+                args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+                status = str(tc.get("status") or "")
+                if name == "run_shell_command" and args.get("command"):
+                    exit_code = 0 if status == "success" else \
+                        1 if status in ("error", "cancelled") else None
+                    session.commands.append(Command(
+                        str(args["command"]), exit_code, tc.get("timestamp")))
+                fpath = args.get("file_path") or args.get("path")
+                if name in ("write_file", "replace") and isinstance(fpath, str):
+                    session.files_changed[fpath] += 1
+                elif name == "read_file" and isinstance(fpath, str):
+                    session.files_read[fpath] += 1
+                if status == "error":
+                    session.errors.append(name + " failed")
+        elif mtype == "error":
+            text = _gemini_text(msg.get("content"))
+            if text:
+                session.errors.append(text)
+
+
+_AIDER_HEADER = re.compile(
+    r"^# aider chat started at (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s*$")
+_AIDER_MODEL = re.compile(r"^(?:Main model|Model): (.+?) with .*edit format")
+_AIDER_TOKENS = re.compile(
+    r"^Tokens: ([\d.]+k?) sent(?:, [\d.]+k? cache (?:hit|write))*, "
+    r"([\d.]+k?) received")
+_AIDER_APPLIED = re.compile(r"^Applied edit to (.+?)\s*$")
+_AIDER_CREATED = re.compile(r"^Creating empty file (.+?)\s*$")
+_AIDER_COMMIT = re.compile(r"^Commit [0-9a-f]+ (.+?)\s*$")
+
+
+def _aider_count(text: str) -> int:
+    """Aider prints rounded counts: 960, 2.4k, 12k."""
+    try:
+        if text.endswith("k"):
+            return int(round(float(text[:-1]) * 1000))
+        return int(text)
+    except ValueError:
+        return 0
+
+
+def _parse_aider(path: Path, text: str) -> list[Session]:
+    """Split .aider.chat.history.md into one Session per run.
+
+    Format (Aider-AI/aider, aider/io.py): each run starts with
+    '# aider chat started at YYYY-MM-DD HH:MM:SS' (local time); user
+    input lines are prefixed '#### ', Aider's own notices (model,
+    tokens, applied edits, commits) are '> ' blockquote lines, and
+    everything else is the model's reply. The file lives at the git
+    root and accumulates every run, so it holds many sessions.
+    """
+    sessions: list[Session] = []
+    current: Session | None = None
+    prompt_lines: list[str] = []
+    reply_lines: list[str] = []
+
+    def flush_prompt():
+        if current is not None and prompt_lines:
+            prompt = "\n".join(prompt_lines).strip()
+            if prompt:
+                current.prompts.append(prompt)
+                run = re.match(r"^(?:/run|!)\s+(.+)$", prompt)
+                if run:
+                    current.commands.append(Command(run.group(1).strip()))
+        prompt_lines.clear()
+
+    def flush_reply():
+        if current is not None and reply_lines:
+            reply = "\n".join(reply_lines).strip()
+            if reply:
+                current.assistant_messages.append(reply)
+        reply_lines.clear()
+
+    for raw in text.splitlines():
+        header = _AIDER_HEADER.match(raw)
+        if header:
+            flush_prompt()
+            flush_reply()
+            current = Session(source="aider", path=str(path),
+                              cwd=str(path.resolve().parent),
+                              session_id=header.group(1))
             try:
-                obj = json.loads(line)
+                started = datetime.strptime(
+                    header.group(1), "%Y-%m-%d %H:%M:%S").astimezone()
+                current.touch_time(started)
             except ValueError:
-                continue
-            if isinstance(obj, dict):
-                rows.append(obj)
+                pass
+            sessions.append(current)
+            continue
+        if current is None:
+            continue
+        if raw.startswith("#### ") or raw.rstrip() == "####":
+            flush_reply()
+            prompt_lines.append(raw[5:].rstrip() if raw.startswith("#### ") else "")
+        elif raw.startswith("> ") or raw.rstrip() == ">":
+            flush_prompt()
+            flush_reply()
+            note = raw[2:].rstrip() if raw.startswith("> ") else ""
+            model = _AIDER_MODEL.match(note)
+            tokens = _AIDER_TOKENS.match(note)
+            applied = _AIDER_APPLIED.match(note) or _AIDER_CREATED.match(note)
+            commit = _AIDER_COMMIT.match(note)
+            if model:
+                current.models[model.group(1).strip()] += 1
+            elif tokens:
+                current.usage["input_tokens"] += _aider_count(tokens.group(1))
+                current.usage["output_tokens"] += _aider_count(tokens.group(2))
+            elif applied:
+                current.files_changed[applied.group(1).strip()] += 1
+            elif commit:
+                current.tools["git commit"] += 1
+            elif re.search(r"\berror\b", note, re.I):
+                current.errors.append(note)
+        elif raw.strip():
+            flush_prompt()
+            reply_lines.append(raw.rstrip())
+        else:
+            flush_prompt()
+            if reply_lines:
+                reply_lines.append("")
+    flush_prompt()
+    flush_reply()
+    return [s for s in sessions if s.prompts or s.assistant_messages
+            or s.files_changed or s.models]
+
+def load_sessions(path: Path) -> list[Session]:
+    """Parse one session file; Aider history files hold many sessions."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if path.name == ".aider.chat.history.md" or \
+            "# aider chat started at" in text[:2000]:
+        sessions = _parse_aider(path, text)
+        if sessions:
+            return sessions
+    # legacy Gemini: one JSON document with a messages array
+    if path.suffix == ".json":
+        try:
+            doc = json.loads(text)
+        except ValueError:
+            doc = None
+        if isinstance(doc, dict) and isinstance(doc.get("messages"), list) \
+                and ("sessionId" in doc or "projectHash" in doc):
+            session = Session(source="gemini", path=str(path))
+            _parse_gemini(session, doc,
+                          [m for m in doc["messages"] if isinstance(m, dict)],
+                          path)
+            return [session]
+    rows: list[dict] = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            rows.append(obj)
 
     # sniff the source from the shape of the rows
     source = "unknown"
@@ -310,6 +585,9 @@ def load_session(path: Path) -> Session:
         if row.get("type") in ("assistant", "user") and "message" in row:
             source = "claude"
             break
+        if row.get("type") == "gemini" or "projectHash" in row:
+            source = "gemini"
+            break
     if source == "unknown" and "rollout-" in path.name:
         source = "codex"
 
@@ -318,10 +596,17 @@ def load_session(path: Path) -> Session:
         _parse_codex(session, rows)
     elif source == "claude":
         _parse_claude(session, rows)
+    elif source == "gemini":
+        meta, messages = _fold_gemini(rows)
+        _parse_gemini(session, meta, messages, path)
     else:
         _parse_codex(session, rows)
         _parse_claude(session, rows)
-    return session
+    return [session]
+
+
+def load_session(path: Path) -> Session:
+    return load_sessions(path)[0]
 
 
 # ---------------------------------------------------------------- discovery
@@ -340,6 +625,17 @@ def session_roots(source: str) -> list[Path]:
         if cfg:
             roots.append(Path(cfg) / "projects")
         roots.append(home / ".claude" / "projects")
+    if source in ("gemini", "all"):
+        gemini_home = os.environ.get("GEMINI_CLI_HOME")
+        base = Path(gemini_home) / ".gemini" if gemini_home else home / ".gemini"
+        roots.append(base / "tmp")
+    if source in ("aider", "all"):
+        # Aider keeps history in the repo root, not a home folder:
+        # check the current directory and $AIDER_CHAT_HISTORY_FILE.
+        roots.append(Path.cwd())
+        env_file = os.environ.get("AIDER_CHAT_HISTORY_FILE")
+        if env_file:
+            roots.append(Path(env_file).expanduser().parent)
     return [r for r in roots if r.is_dir()]
 
 
@@ -348,12 +644,38 @@ def discover(source: str = "all", days: int | None = None) -> list[Path]:
     if days:
         cutoff = datetime.now(timezone.utc) - timedelta(days=days)
     found: list[Path] = []
-    for root in session_roots(source):
-        for p in root.rglob("*.jsonl"):
-            if cutoff and datetime.fromtimestamp(p.stat().st_mtime,
-                                                 timezone.utc) < cutoff:
-                continue
+
+    def keep(p: Path) -> None:
+        if cutoff and datetime.fromtimestamp(p.stat().st_mtime,
+                                             timezone.utc) < cutoff:
+            return
+        if p not in found:
             found.append(p)
+
+    home = Path.home()
+    if source in ("codex", "claude", "all"):
+        roots = []
+        if source in ("codex", "all"):
+            roots += session_roots("codex")
+        if source in ("claude", "all"):
+            roots += session_roots("claude")
+        for root in roots:
+            for p in root.rglob("*.jsonl"):
+                keep(p)
+    if source in ("gemini", "all"):
+        for root in session_roots("gemini"):
+            for pattern in ("*/chats/session-*.jsonl",
+                            "*/chats/session-*.json"):
+                for p in root.glob(pattern):
+                    keep(p)
+    if source in ("aider", "all"):
+        for root in session_roots("aider"):
+            candidate = root / ".aider.chat.history.md"
+            if candidate.is_file():
+                keep(candidate)
+        env_file = os.environ.get("AIDER_CHAT_HISTORY_FILE")
+        if env_file and Path(env_file).expanduser().is_file():
+            keep(Path(env_file).expanduser())
     return sorted(found, key=lambda p: p.stat().st_mtime, reverse=True)
 
 
@@ -451,7 +773,9 @@ def render_markdown(sessions: list[Session], mode: str = "client",
     out.append("")
 
     for i, s in enumerate(sessions, 1):
-        out.append(f"## Session {i} — {s.source} · {_fmt_ts(s.started)}"
+        labels = {"codex": "Codex", "claude": "Claude Code",
+              "gemini": "Gemini CLI", "aider": "Aider"}
+        out.append(f"## Session {i} — {labels.get(s.source, s.source)} · {_fmt_ts(s.started)}"
                    f" → {_fmt_ts(s.ended)} ({_fmt_duration(s.duration)})")
         out.append("")
         if s.cwd:
@@ -615,7 +939,8 @@ def render_html(sessions: list[Session], mode: str = "client",
         "<h2>Sessions</h2>",
     ]
 
-    source_label = {"codex": "Codex", "claude": "Claude Code"}
+    source_label = {"codex": "Codex", "claude": "Claude Code",
+                    "gemini": "Gemini CLI", "aider": "Aider"}
     for i, s in enumerate(sessions, 1):
         when = ""
         if s.started:
@@ -879,7 +1204,8 @@ def resolve_settings(config: dict, profile_name: str | None) -> dict:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="prooftab",
-        description="Turn Codex / Claude Code sessions into a client-ready work receipt.")
+        description="Turn coding-agent sessions (Codex, Claude Code, Gemini CLI, "
+                    "Aider) into a client-ready work receipt.")
     ap.add_argument("--version", action="version",
                     version=f"prooftab {VERSION}")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -910,17 +1236,17 @@ def main(argv: list[str] | None = None) -> int:
     common(p_file)
 
     p_latest = sub.add_parser("latest", help="receipt for the most recent session(s)")
-    p_latest.add_argument("--source", choices=["codex", "claude", "all"], default="all")
+    p_latest.add_argument("--source", choices=["codex", "claude", "gemini", "aider", "all"], default="all")
     p_latest.add_argument("--count", type=int, default=1)
     common(p_latest)
 
     p_scan = sub.add_parser("scan", help="aggregate receipt over recent days")
-    p_scan.add_argument("--source", choices=["codex", "claude", "all"], default="all")
+    p_scan.add_argument("--source", choices=["codex", "claude", "gemini", "aider", "all"], default="all")
     p_scan.add_argument("--days", type=int, default=7)
     common(p_scan)
 
     p_list = sub.add_parser("list", help="list discovered session files")
-    p_list.add_argument("--source", choices=["codex", "claude", "all"], default="all")
+    p_list.add_argument("--source", choices=["codex", "claude", "gemini", "aider", "all"], default="all")
     p_list.add_argument("--days", type=int, default=30)
 
     p_profiles = sub.add_parser(
@@ -991,7 +1317,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Not found: {', '.join(str(m) for m in missing)}", file=sys.stderr)
             return 1
     elif args.cmd == "latest":
-        paths = discover(args.source)[: args.count]
+        paths = discover(args.source)  # newest by session start, below
         if not paths:
             print("No session files found on this machine.", file=sys.stderr)
             return 1
@@ -1001,8 +1327,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"No sessions in the last {args.days} days.", file=sys.stderr)
             return 1
 
-    sessions = [load_session(p) for p in paths]
+    sessions = [s for p in paths for s in load_sessions(p)]
     sessions.sort(key=lambda s: s.started or datetime.min.replace(tzinfo=timezone.utc))
+    if args.cmd == "latest":
+        sessions = sessions[-args.count:]
 
     if args.format == "json":
         text = json.dumps([session_to_dict(s, args.mode) for s in sessions],

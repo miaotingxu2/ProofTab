@@ -4,6 +4,31 @@ All notable changes to ProofTab are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-27
+
+### Added
+- Gemini CLI session support: current JSONL recordings and legacy
+  single-JSON sessions under `~/.gemini/tmp/<project>/chats/`
+  (`$GEMINI_CLI_HOME` honored), including the recorder's re-appended
+  message updates, `$set`/`$patch`/`$rewindTo` mutation lines, tool
+  calls (`run_shell_command`, `write_file`, `replace`, `read_file`),
+  per-message token counters, and project-dir recovery from the
+  `.project_root` marker. Tool-result messages are not prompts.
+- Aider session support: `.aider.chat.history.md` at the repo root
+  (current directory, or `$AIDER_CHAT_HISTORY_FILE`) is split into one
+  session per run — prompts (`#### ` lines), model announcements,
+  `Applied edit to` file changes, commits, rounded token counts, and
+  `/run` commands. Aider records no end time, so duration stays
+  unknown rather than invented.
+- `--source gemini|aider` on `latest`/`scan`/`list`; discovery covers
+  all four agents by default. 30 unit tests.
+
+### Notes
+- Cursor is deliberately not supported yet: its chats live in an
+  undocumented SQLite store (`state.vscdb`, `cursorDiskKV`) whose
+  layout changes between releases, with no vendor-published format to
+  verify against. See ROADMAP.
+
 ## [0.4.0] - 2026-12-27
 
 ### Added

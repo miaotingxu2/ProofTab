@@ -60,6 +60,75 @@ class ClaudeParsing(unittest.TestCase):
         self.assertEqual(len(self.s.tests_run), 1)
 
 
+
+class GeminiParsing(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.s = receipt.load_session(FIXTURES / "gemini-session.jsonl")
+
+    def test_source_and_meta(self):
+        self.assertEqual(self.s.source, "gemini")
+        self.assertEqual(self.s.session_id, "gemini-test-1")
+        self.assertIn("gemini-2.5-pro", self.s.models)
+
+    def test_prompt_excludes_tool_result(self):
+        self.assertEqual(len(self.s.prompts), 1)
+        self.assertIn("cart total", self.s.prompts[0])
+
+    def test_reappended_message_counted_once(self):
+        # g1 appears twice (update re-append); tokens counted once
+        self.assertEqual(self.s.usage["input"], 2000)
+        self.assertEqual(self.s.usage["total"], 2400)
+        self.assertIn("tests pass", self.s.assistant_messages[-1])
+
+    def test_tool_calls(self):
+        self.assertIn("src/cart.py", self.s.files_changed)
+        self.assertIn("src/pricing.py", self.s.files_read)
+        self.assertEqual(len(self.s.tests_run), 1)
+        self.assertEqual(self.s.tests_run[0].exit_code, 0)
+
+    def test_client_mode_redacts(self):
+        md = receipt.render_markdown([self.s], mode="client")
+        self.assertNotIn("EXAMPLEKEY1234567890", md)
+        self.assertNotIn("dev@example.com", md)
+        self.assertIn("Gemini CLI", md)
+
+    def test_legacy_single_json(self):
+        s = receipt.load_session(FIXTURES / "gemini-legacy.json")
+        self.assertEqual(s.source, "gemini")
+        self.assertEqual(s.session_id, "gemini-legacy-1")
+        self.assertIn("app.py", s.files_changed)
+        self.assertEqual(s.usage["input"], 1000)
+
+
+class AiderParsing(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.sessions = receipt.load_sessions(
+            FIXTURES / ".aider.chat.history.md")
+
+    def test_splits_runs(self):
+        self.assertEqual(len(self.sessions), 2)
+        self.assertTrue(all(s.source == "aider" for s in self.sessions))
+
+    def test_first_run(self):
+        s = self.sessions[0]
+        self.assertIn("openrouter/anthropic/claude-sonnet-4", s.models)
+        self.assertIn("auth.py", s.files_changed)
+        self.assertEqual(s.usage["input_tokens"], 2400 + 1000)
+        self.assertEqual(s.usage["output_tokens"], 312 + 100)
+        self.assertEqual(len(s.tests_run), 1)  # from #### /run ...
+        self.assertEqual(s.tools["git commit"], 1)
+
+    def test_second_run_and_redaction(self):
+        s = self.sessions[1]
+        self.assertIn("gpt-5", s.models)
+        self.assertIn("README.md", s.files_changed)
+        md = receipt.render_markdown(self.sessions, mode="client")
+        self.assertNotIn("EXAMPLEKEY1234567890", md)
+        self.assertIn("Aider", md)
+
+
 class Rendering(unittest.TestCase):
     def test_aggregate_and_csv(self):
         sessions = [receipt.load_session(FIXTURES / "codex-session.jsonl"),

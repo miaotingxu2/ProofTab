@@ -3,7 +3,7 @@
 **Receipts for work your coding agent did.**
 
 Freelancers and small agencies increasingly ship client work with coding
-agents — but the proof of work is buried in a local JSONL transcript
+agents — but the proof of work is buried in a local session transcript
 nobody can read. This tool reads those transcripts on your own machine
 and produces a clean receipt: what was asked, what files changed, what
 commands and tests ran, whether they passed, how long it took, and how
@@ -31,7 +31,7 @@ just download `prooftab.py`) and run it directly, as below.
 ## Quick start
 
 ```bash
-# most recent session on this machine (Codex or Claude Code)
+# most recent session on this machine (any supported agent)
 python3 prooftab.py latest --client "Acme Store" --rate 80
 
 # a specific session file
@@ -78,6 +78,15 @@ discovered automatically:
 
 - Codex: `~/.codex/sessions/` (or `%APPDATA%\codex\sessions\`, or `$CODEX_HOME`)
 - Claude Code: `~/.claude/projects/` (or `$CLAUDE_CONFIG_DIR/projects`)
+- Gemini CLI: `~/.gemini/tmp/<project>/chats/` (or `$GEMINI_CLI_HOME`),
+  current JSONL recordings and legacy single-JSON sessions
+- Aider: `.aider.chat.history.md` in the current directory / repo root
+  (or `$AIDER_CHAT_HISTORY_FILE`); one session per run in the file
+
+Use `--source codex|claude|gemini|aider` on `latest`/`scan`/`list` to
+narrow discovery. Cursor is not supported yet: its chats live in an
+undocumented SQLite store whose layout changes between releases, so
+there is no verifiable format to parse against (see ROADMAP).
 
 ## Options
 
@@ -106,13 +115,14 @@ See [examples/sample-receipt.md](examples/sample-receipt.md) and
 
 ## Honest limitations
 
-- Session file formats are internal to Codex / Claude Code and change
+- Session file formats are internal to each agent and change
   between versions. Parsers are defensive, but a format change can
   drop fields until updated.
 - Wall-clock agent time is not billable time. The rate line is labeled
   an estimate; use `--billable-hours` for invoices.
 - Token counts are reported as recorded; no price table is bundled, so
-  no invented dollar cost.
+  no invented dollar cost. Aider prints rounded counts (e.g. `2.4k`)
+  and records no session end time, so Aider durations stay unknown.
 
 ## Development
 
