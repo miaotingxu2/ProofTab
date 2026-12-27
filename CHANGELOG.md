@@ -4,6 +4,24 @@ All notable changes to ProofTab are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.9.1] - 2026-12-27
+
+### Added
+- Examples gallery (`examples/README.md`): one receipt per supported
+  agent (Codex, Claude Code, Gemini CLI, Aider), HTML receipt and
+  weekly digest with screenshots (`examples/receipt.png`,
+  `examples/digest.png`), a git-commits receipt, a cost-estimate
+  receipt using the clearly-labeled placeholder table in
+  `examples/prices.example.toml` (invented numbers, not real model
+  prices), and a client vs internal redaction pair. All samples are
+  generated from the synthetic test fixtures by
+  `examples/generate_examples.py` and are reproducible except for
+  the `Generated:` timestamp; no real session, secret, or email is
+  included. README gained a screenshot, 30-second start, supported
+  agents table, and honesty-principles section. Docs only; no CLI
+  behavior change. 56 unit tests (3 new: gallery regeneration,
+  sample redaction, README/examples link targets).
+
 ## [0.9.0] - 2026-12-27
 
 ### Added

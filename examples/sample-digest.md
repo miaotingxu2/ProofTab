@@ -2,7 +2,7 @@
 
 Prepared for: **Acme Store**  
 Period: **2026-W52 (2026-12-21 to 2026-12-27)**  
-Generated: 2026-12-27 19:21  
+Generated: 2026-12-27 19:26  
 Sessions covered: **5**
 
 ## Week summary
@@ -40,12 +40,13 @@ Sessions covered: **5**
   - files: `src/cart.py`; 1 test run(s): 1 passed
   - Outcome: Fixed the rounding in src/cart.py and the tests pass.
 - **10:00 Aider** — Fix the login redirect loop, api_key=[REDACTED]
-  - project `/home/hatch/workspace/prooftab/tests/fixtures`; files: `auth.py`; 1 test run(s): 1 unknown result
+  - project `/home/dev/shop-web`; files: `auth.py`; 1 test run(s): 1 unknown result
   - Outcome: I'll fix the redirect check in auth.py. auth.py <<<<<<< SEARCH if user: redirect("/login") ======= if user and not user.is_authenticated: redirect("/login") >>>>>>> REPLACE
 - **11:30 Aider** — Add a README section on setup
-  - project `/home/hatch/workspace/prooftab/tests/fixtures`; files: `README.md`
+  - project `/home/dev/shop-web`; files: `README.md`
   - Outcome: Done — added the setup section.
 
 ---
 Indicative value is an estimate from agent wall-clock time only — confirm billable hours before invoicing. Agent wall-clock time is not billable time.
 Generated locally from agent session transcripts. Secrets and email addresses are redacted in client mode.
+

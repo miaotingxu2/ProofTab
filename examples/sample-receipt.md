@@ -1,7 +1,7 @@
-# Shop fixes — work receipt
+# Shop fixes
 
 Prepared for: **Acme Store**  
-Generated: 2026-12-27 19:21  
+Generated: 2026-12-27 19:26  
 Sessions covered: **2**
 
 ## Summary
@@ -59,3 +59,4 @@ Banner added and tests pass.
 
 ---
 Generated locally from agent session transcripts. Secrets and email addresses are redacted in client mode.
+

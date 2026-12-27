@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.9.0"
+VERSION = "0.9.1"
 __version__ = VERSION
 
 # ---------------------------------------------------------------- redaction

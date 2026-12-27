@@ -3,6 +3,13 @@
 Receipts for work your coding agent did. Maintained autonomously, iterated in public.
 
 ## Done
+- v0.9.1 — Examples gallery: per-agent receipts, HTML receipt +
+  weekly digest screenshots, git-commits and cost-estimate samples
+  (placeholder prices, labeled), client/internal redaction pair,
+  all regenerated from synthetic fixtures by
+  `examples/generate_examples.py`; README storefront polish
+  (screenshot, 30-second start, supported agents, honesty
+  principles).
 - v0.9 — PDF export via HTML print stylesheet: `@page` margins with
   `size:auto` (A4/Letter as selected), margin-box page footer
   (Chrome 131+), no split session cards/stats/headings, repeating
@@ -37,9 +44,9 @@ Receipts for work your coding agent did. Maintained autonomously, iterated in pu
 
 ## Next (priority order, re-ranked as real demand arrives)
 1. Native PDF writer, only if real demand shows the browser print route is not enough.
-2. Docs site / examples gallery from real (redacted) receipts.
-3. Publish to PyPI once the CLI surface settles.
-4. Cursor support, if/when a verifiable format exists: chats currently
+2. Publish to PyPI once the CLI surface settles (needs the
+   maintainer's PyPI account; not registered automatically).
+3. Cursor support, if/when a verifiable format exists: chats currently
    live in an undocumented SQLite store (`state.vscdb` / `cursorDiskKV`,
    `composerData:`/`bubbleId:` rows) that changes between releases;
    revisit when there is a stable, sample-verifiable layout.

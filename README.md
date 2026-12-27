@@ -1,33 +1,71 @@
 # ProofTab
 
-**Receipts for work your coding agent did.**
+**Receipts for work your coding agent did** — turn Codex, Claude Code,
+Gemini CLI, and Aider session transcripts into a client-ready work
+receipt: what was asked, what files changed, what tests ran and
+whether they passed, how long it took, and what it consumed.
 
-Freelancers and small agencies increasingly ship client work with coding
-agents — but the proof of work is buried in a local session transcript
-nobody can read. This tool reads those transcripts on your own machine
-and produces a clean receipt: what was asked, what files changed, what
-commands and tests ran, whether they passed, how long it took, how
-much model usage it consumed, and which commits landed in the project
-repo during the session.
+![ProofTab HTML receipt](examples/receipt.png)
 
-Local-first. Standard-library Python only. Nothing leaves your machine.
-Secrets and email addresses are redacted in client mode.
+Freelancers and small agencies increasingly ship client work with
+coding agents — but the proof of work is buried in a local session
+transcript nobody can read. ProofTab reads those transcripts on your
+own machine and produces a clean receipt you can send as-is
+(Markdown or printable HTML/PDF), plus a weekly digest per client.
+Local-first, standard-library Python only, nothing leaves your
+machine. See the [examples gallery](examples/README.md) for sample
+receipts from every supported agent.
 
-## Install
+## 30-second start
 
 Python 3.10+, zero dependencies. Not on PyPI yet — install from GitHub:
 
 ```bash
 pipx install git+https://github.com/miaotingxu2/ProofTab.git
-# or
-pip install git+https://github.com/miaotingxu2/ProofTab.git
 
-prooftab --version
-prooftab latest --client "Acme Store" --rate 80
+# receipt for your most recent session (any supported agent)
+prooftab latest --client "Acme Store" --rate 80 --format html --out receipt.html
+
+# weekly digest for a client
+prooftab digest --days 7 --client "Acme Store" --rate 80
+
+# with a saved client preset (see Client profiles below)
+prooftab latest --profile acme
 ```
 
-Or skip installing entirely: it is a single file, so clone the repo (or
-just download `prooftab.py`) and run it directly, as below.
+Or skip installing entirely: it is a single file, so clone the repo
+(or just download `prooftab.py`) and run `python3 prooftab.py ...`
+instead of `prooftab ...` everywhere below.
+
+## Supported agents
+
+| Agent | Session source | Notes |
+|---|---|---|
+| Codex | `~/.codex/sessions/` rollout JSONL | `$CODEX_HOME`, `%APPDATA%\codex\sessions\` on Windows |
+| Claude Code | `~/.claude/projects/` JSONL | `$CLAUDE_CONFIG_DIR/projects` |
+| Gemini CLI | `~/.gemini/tmp/<project>/chats/` | current JSONL and legacy single-JSON recordings; `$GEMINI_CLI_HOME` |
+| Aider | `.aider.chat.history.md` in the repo root | one session per run in the file; `$AIDER_CHAT_HISTORY_FILE` |
+
+Cursor is not supported yet: its chats live in an undocumented
+SQLite store whose layout changes between releases, so there is no
+verifiable format to parse against (see [ROADMAP.md](ROADMAP.md)).
+
+## Honesty principles
+
+- **Wall-clock ≠ billable.** Agent time is reported as wall clock;
+  the rate line is labeled an estimate, and `--billable-hours` is
+  the only confirmed figure. Billable hours cannot be preset in a
+  profile — you confirm them per receipt.
+- **No bundled prices.** ProofTab ships no model price table and
+  never guesses one. Cost appears only from prices you supply
+  yourself, labeled an estimate (see Cost estimation).
+- **Redaction first.** API keys, tokens, passwords, and private
+  keys are redacted in both modes; client mode (the default) also
+  redacts email addresses and trims detail. Commit subjects and
+  author emails go through the same redaction.
+- **Commits are not claimed.** Listed commits are everything that
+  landed in the project repo during the window, matched by commit
+  time — not asserted to be the agent's work.
 
 ## Quick start
 
@@ -119,25 +157,15 @@ normalizes accordingly. `prooftab profiles` shows the configured
 patterns; invalid prices or unknown keys fail with a clear message.
 
 On Windows, use `python` instead of `python3`. Session files are
-discovered automatically:
-
-- Codex: `~/.codex/sessions/` (or `%APPDATA%\codex\sessions\`, or `$CODEX_HOME`)
-- Claude Code: `~/.claude/projects/` (or `$CLAUDE_CONFIG_DIR/projects`)
-- Gemini CLI: `~/.gemini/tmp/<project>/chats/` (or `$GEMINI_CLI_HOME`),
-  current JSONL recordings and legacy single-JSON sessions
-- Aider: `.aider.chat.history.md` in the current directory / repo root
-  (or `$AIDER_CHAT_HISTORY_FILE`); one session per run in the file
-
-Use `--source codex|claude|gemini|aider` on `latest`/`scan`/`digest`/`list` to
-narrow discovery. Cursor is not supported yet: its chats live in an
-undocumented SQLite store whose layout changes between releases, so
-there is no verifiable format to parse against (see ROADMAP).
+discovered automatically from the locations in the Supported agents
+table above; use `--source codex|claude|gemini|aider` on
+`latest`/`scan`/`digest`/`list` to narrow discovery.
 
 ## Options
 
 | Flag | What it does |
 |---|---|
-| `--mode client\|internal` | Client mode (default) redacts emails and trims detail; internal keeps everything |
+| `--mode client\|internal` | Client mode (default) redacts emails and trims detail; internal keeps emails and full detail (secrets redacted in both) |
 | `--client "Name"` | Adds a "Prepared for" header |
 | `--project "Title"` | Report title |
 | `--rate 80 --currency USD` | Adds an indicative value line from agent wall-clock time |
@@ -163,8 +191,11 @@ there is no verifiable format to parse against (see ROADMAP).
   client mode) email addresses — commit subjects and author emails
   included
 
-See [examples/sample-receipt.md](examples/sample-receipt.md) and
-[examples/sample-receipt.html](examples/sample-receipt.html).
+See the [examples gallery](examples/README.md): one receipt per
+agent, HTML receipt and weekly digest (with screenshots), a
+git-commits receipt, a cost-estimate receipt, and a client vs
+internal redaction pair — all generated from synthetic fixtures by
+`examples/generate_examples.py`.
 
 ## Exporting PDF
 
@@ -211,7 +242,12 @@ steps work for `digest --format html`.
 
 ```bash
 python3 -m unittest discover -s tests -v
+python3 examples/generate_examples.py   # regenerate the gallery
 ```
+
+Roadmap: [ROADMAP.md](ROADMAP.md) · Changes:
+[CHANGELOG.md](CHANGELOG.md) · Examples:
+[examples/README.md](examples/README.md)
 
 ## License
 

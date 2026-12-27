@@ -840,6 +840,83 @@ output = 2
             self.assertNotIn("Traceback", err.getvalue())
 
 
+class ExamplesGallery(unittest.TestCase):
+    GENERATED = [
+        "codex-receipt.md", "claude-code-receipt.md",
+        "gemini-cli-receipt.md", "aider-receipt.md",
+        "sample-receipt.md", "sample-receipt.html",
+        "redaction-client.md", "redaction-internal.md",
+        "receipt-with-cost-estimate.md",
+        "receipt-with-git-commits.md",
+        "sample-digest.md", "sample-digest.html",
+    ]
+
+    @staticmethod
+    def _normalize(text):
+        # The only run-dependent content is the Generated timestamp.
+        return re.sub(r"Generated:?[ ]\d{4}-\d{2}-\d{2} \d{2}:\d{2}",
+                      "Generated <time>", text)
+
+    def test_gallery_regenerates_from_fixtures(self):
+        if not shutil.which("git"):
+            self.skipTest("git needed for the git-commits sample")
+        root = Path(__file__).resolve().parent.parent
+        examples = root / "examples"
+        with tempfile.TemporaryDirectory() as tmp:
+            import subprocess
+            proc = subprocess.run(
+                [sys.executable,
+                 str(examples / "generate_examples.py"),
+                 "--out-dir", tmp],
+                capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            for name in self.GENERATED:
+                with self.subTest(sample=name):
+                    self.assertEqual(
+                        self._normalize(
+                            (examples / name).read_text(
+                                encoding="utf-8")),
+                        self._normalize(
+                            (Path(tmp) / name).read_text(
+                                encoding="utf-8")))
+
+    def test_samples_carry_no_real_secrets(self):
+        root = Path(__file__).resolve().parent.parent
+        examples = root / "examples"
+        for name in self.GENERATED:
+            text = (examples / name).read_text(encoding="utf-8")
+            self.assertNotIn("EXAMPLEKEY1234567890", text, name)
+            self.assertNotIn(str(root), text, name)
+        client = (examples / "redaction-client.md").read_text(
+            encoding="utf-8")
+        internal = (examples / "redaction-internal.md").read_text(
+            encoding="utf-8")
+        self.assertIn("[REDACTED]", client)
+        self.assertIn("[REDACTED_EMAIL]", client)
+        self.assertNotIn("dev@example.com", client)
+        self.assertIn("[REDACTED]", internal)
+        self.assertIn("dev@example.com", internal)
+        prices = (examples / "prices.example.toml").read_text(
+            encoding="utf-8")
+        self.assertIn("PLACEHOLDER", prices)
+        self.assertIn("NOT real", prices)
+
+    def test_readme_link_targets_exist(self):
+        root = Path(__file__).resolve().parent.parent
+        for doc in (root / "README.md",
+                    root / "examples" / "README.md"):
+            text = doc.read_text(encoding="utf-8")
+            for target in re.findall(r"\]\(([^)]+)\)", text):
+                if target.startswith(("http://", "https://",
+                                       "mailto:", "#")):
+                    continue
+                path = (doc.parent
+                        / target.split("#")[0]).resolve()
+                self.assertTrue(
+                    path.exists(),
+                    "%s links missing %s" % (doc.name, target))
+
+
 class Version(unittest.TestCase):
     def test_version_flag(self):
         out = io.StringIO()
