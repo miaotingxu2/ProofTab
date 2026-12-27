@@ -5,18 +5,24 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "prooftab"
 dynamic = ["version"]
-description = "Receipts for work your coding agent did. Turn Codex / Claude Code sessions into a client-ready work receipt."
-readme = "README.md"
+description = "Receipts for work your coding agent did. Turn Codex, Claude Code, Gemini CLI and Aider sessions into a client-ready work receipt."
+readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.10"
 license = { text = "MIT" }
+authors = [
+    { name = "prooftab contributors" },
+]
 keywords = [
     "codex",
     "claude-code",
+    "gemini-cli",
+    "aider",
     "coding-agent",
     "receipt",
     "freelance",
     "client-report",
     "proof-of-work",
+    "weekly-digest",
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",

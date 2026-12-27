@@ -3,6 +3,13 @@
 Receipts for work your coding agent did. Maintained autonomously, iterated in public.
 
 ## Done
+- v0.9.2 — CLI surface freeze audit for PyPI readiness: complete
+  `--help` (positioning, examples, defaults, exit-code contract),
+  unified exit codes (0 success incl. nothing-found, 2 bad
+  args/config/file errors), no tracebacks on `--out`/read failures,
+  negative/nan rate and billable-hours rejected, package metadata
+  completed (authors, keywords, urls, Markdown readme). Publishing
+  itself still needs the maintainer's PyPI account.
 - v0.9.1 — Examples gallery: per-agent receipts, HTML receipt +
   weekly digest screenshots, git-commits and cost-estimate samples
   (placeholder prices, labeled), client/internal redaction pair,
@@ -44,8 +51,9 @@ Receipts for work your coding agent did. Maintained autonomously, iterated in pu
 
 ## Next (priority order, re-ranked as real demand arrives)
 1. Native PDF writer, only if real demand shows the browser print route is not enough.
-2. Publish to PyPI once the CLI surface settles (needs the
-   maintainer's PyPI account; not registered automatically).
+2. Publish to PyPI: CLI surface frozen and package metadata ready
+   as of v0.9.2; only the maintainer's PyPI account is missing
+   (not registered automatically).
 3. Cursor support, if/when a verifiable format exists: chats currently
    live in an undocumented SQLite store (`state.vscdb` / `cursorDiskKV`,
    `composerData:`/`bubbleId:` rows) that changes between releases;

@@ -19,6 +19,7 @@ import csv
 import html
 import io
 import json
+import math
 import os
 import re
 import subprocess
@@ -28,7 +29,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.9.1"
+VERSION = "0.9.2"
 __version__ = VERSION
 
 # ---------------------------------------------------------------- redaction
@@ -2177,7 +2178,7 @@ def _validate_profile(name: str, values) -> dict:
                 + ", ".join(_PROFILE_KEYS))
         if key == "rate":
             if isinstance(value, bool) or not isinstance(value, (int, float)) \
-                    or value <= 0:
+                    or not math.isfinite(value) or value <= 0:
                 raise ConfigError(f"[{name}] rate must be a positive number")
             out[key] = float(value)
         elif key == "mode":
@@ -2234,16 +2235,63 @@ def resolve_settings(config: dict, profile_name: str | None) -> dict:
 
 # ----------------------------------------------------------------------- CLI
 
+def _emit(text: str) -> None:
+    """Print a receipt/digest to stdout; a closed pipe (e.g. `| head`)
+    is a normal end of output, not a traceback."""
+    try:
+        print(text)
+    except BrokenPipeError:
+        try:
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, sys.stdout.fileno())
+        except (OSError, ValueError):
+            pass
+
+
+def _write_out(out: str, text: str, note: str) -> bool:
+    """Write --out file; report failure cleanly (exit 2 at call site)."""
+    path = Path(out).expanduser()
+    try:
+        path.write_text(text, encoding="utf-8")
+    except OSError as exc:
+        print(f"prooftab: cannot write {path}: {exc.strerror or exc}",
+              file=sys.stderr)
+        return False
+    print(f"Wrote {path} {note}", file=sys.stderr)
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="prooftab",
-        description="Turn coding-agent sessions (Codex, Claude Code, Gemini CLI, "
-                    "Aider) into a client-ready work receipt.")
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="Receipts for work your coding agent did.\n"
+                    "Turn coding-agent sessions (Codex, Claude Code, "
+                    "Gemini CLI, Aider) into a client-ready work receipt: "
+                    "what was asked, what changed, what was run, what "
+                    "passed. Local-first; nothing leaves the machine.",
+        epilog="examples:\n"
+               "  prooftab latest --client \"Acme\" --rate 80\n"
+               "  prooftab latest --profile acme --format html "
+               "--out receipt.html\n"
+               "  prooftab scan --days 7 --format csv\n"
+               "  prooftab digest --week 2026-W52 --out digest.md\n"
+               "  prooftab list --source claude\n\n"
+               "Receipts go to stdout (or --out); notes and errors go "
+               "to stderr.\n"
+               "Exit codes: 0 success (including \"nothing found\"), "
+               "2 bad arguments,\nconfig or file errors.")
     ap.add_argument("--version", action="version",
                     version=f"prooftab {VERSION}")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    def common(p):
+    def source_arg(p):
+        p.add_argument("--source",
+                       choices=["codex", "claude", "gemini", "aider", "all"],
+                       default="all",
+                       help="which agent's sessions to read (default all)")
+
+    def common(p, format_help="output format (default md)"):
         # None defaults let us tell "flag given" from "use the profile".
         p.add_argument("--profile", default=None,
                        help="saved preset from ~/.prooftab.toml "
@@ -2251,57 +2299,93 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--config", default=None,
                        help="config file path (default ~/.prooftab.toml "
                             "or $PROOFTAB_CONFIG)")
+        # csv stays a choice even for digest so the rejection below
+        # can explain itself and return 2 instead of argparse exiting.
         p.add_argument("--format", choices=["md", "html", "json", "csv"],
-                       default=None)
+                       default=None, help=format_help)
         p.add_argument("--mode", choices=["client", "internal"], default=None,
-                       help="client mode redacts emails and trims detail (default)")
+                       help="client mode redacts emails and trims detail "
+                            "(default); internal keeps more detail, "
+                            "secrets still redacted")
         p.add_argument("--client", default=None, help="client name for the header")
         p.add_argument("--project", default=None, help="report title / project name")
         p.add_argument("--rate", type=float, default=None,
-                       help="hourly rate for the indicative value line")
-        p.add_argument("--currency", default=None)
+                       help="hourly rate for the indicative value line "
+                            "(positive number; agent wall-clock time is "
+                            "an estimate, not billable time)")
+        p.add_argument("--currency", default=None,
+                       help="currency code for value lines (default USD)")
         p.add_argument("--billable-hours", type=float, default=None,
-                       help="confirmed billable hours (overrides the estimate)")
+                       help="confirmed billable hours, confirmed per "
+                            "receipt (positive number; overrides the "
+                            "estimate, never preset in a profile)")
         p.add_argument("--git", action=argparse.BooleanOptionalAction,
                        default=None,
                        help="list repo commits in the session window "
                             "(default on; --no-git omits them)")
-        p.add_argument("--out", default="", help="write to this file instead of stdout")
+        p.add_argument("--out", default="",
+                       help="write to this file instead of stdout")
 
-    p_file = sub.add_parser("file", help="receipt for specific session file(s)")
-    p_file.add_argument("paths", nargs="+")
+    p_file = sub.add_parser(
+        "file", help="receipt for specific session file(s)",
+        description="Receipt for specific session file(s) you name.")
+    p_file.add_argument("paths", nargs="+",
+                        help="session transcript file(s) to include")
     common(p_file)
 
-    p_latest = sub.add_parser("latest", help="receipt for the most recent session(s)")
-    p_latest.add_argument("--source", choices=["codex", "claude", "gemini", "aider", "all"], default="all")
-    p_latest.add_argument("--count", type=int, default=1)
+    p_latest = sub.add_parser(
+        "latest", help="receipt for the most recent session(s)",
+        description="Receipt for the most recent session(s) found on "
+                    "this machine.")
+    source_arg(p_latest)
+    p_latest.add_argument("--count", type=int, default=1,
+                          help="how many recent sessions to include "
+                               "(default 1)")
     common(p_latest)
 
-    p_scan = sub.add_parser("scan", help="aggregate receipt over recent days")
-    p_scan.add_argument("--source", choices=["codex", "claude", "gemini", "aider", "all"], default="all")
-    p_scan.add_argument("--days", type=int, default=7)
+    p_scan = sub.add_parser(
+        "scan", help="aggregate receipt over recent days",
+        description="Aggregate receipt over sessions from the last "
+                    "N days.")
+    source_arg(p_scan)
+    p_scan.add_argument("--days", type=int, default=7,
+                        help="look back this many days (default 7)")
     common(p_scan)
 
     p_digest = sub.add_parser(
         "digest", help="weekly digest: per-day summary over a calendar "
-                       "window (md/html/json)")
-    p_digest.add_argument("--source", choices=["codex", "claude", "gemini", "aider", "all"], default="all")
+                       "window (md/html/json)",
+        description="Weekly digest: per-day summary over a calendar "
+                    "window. Formats: md, html, json (csv is "
+                    "per-session; use scan). An empty period still "
+                    "renders a zero digest.")
+    source_arg(p_digest)
     p_digest.add_argument("--days", type=int, default=None,
                           help="cover today and the previous N-1 days "
                                "(default 7)")
     p_digest.add_argument("--week", default=None,
                           help="cover one ISO week, e.g. 2026-W52 "
                                "(Monday to Sunday)")
-    common(p_digest)
+    common(p_digest, format_help="output format: md, html or json "
+                                 "(default md; csv is per-session, "
+                                 "use scan)")
 
-    p_list = sub.add_parser("list", help="list discovered session files")
-    p_list.add_argument("--source", choices=["codex", "claude", "gemini", "aider", "all"], default="all")
-    p_list.add_argument("--days", type=int, default=30)
+    p_list = sub.add_parser(
+        "list", help="list discovered session files",
+        description="List session files discovered on this machine, "
+                    "newest first.")
+    source_arg(p_list)
+    p_list.add_argument("--days", type=int, default=30,
+                        help="only files modified in the last N days "
+                             "(default 30)")
 
     p_profiles = sub.add_parser(
-        "profiles", help="list saved client profiles from ~/.prooftab.toml")
+        "profiles", help="list saved client profiles from ~/.prooftab.toml",
+        description="List saved client profiles and price-table "
+                    "summary from the config file.")
     p_profiles.add_argument("--config", default=None,
-                            help="config file path (default ~/.prooftab.toml)")
+                            help="config file path (default "
+                                 "~/.prooftab.toml or $PROOFTAB_CONFIG)")
 
     args = ap.parse_args(argv)
 
@@ -2354,17 +2438,48 @@ def main(argv: list[str] | None = None) -> int:
                              ("git", True)):
             if getattr(args, key) is None:
                 setattr(args, key, settings.get(key, builtin))
+        # Same rules the config validator applies to profiles, now
+        # also for flags: no negative/nan money lines on a receipt.
+        if args.rate is not None and (not math.isfinite(args.rate)
+                                      or args.rate <= 0):
+            print("prooftab: --rate must be a positive number",
+                  file=sys.stderr)
+            return 2
+        if args.billable_hours is not None and (
+                not math.isfinite(args.billable_hours)
+                or args.billable_hours <= 0):
+            print("prooftab: --billable-hours must be a positive number",
+                  file=sys.stderr)
+            return 2
+        args.currency = str(args.currency).strip().upper()
+        if not args.currency:
+            print("prooftab: --currency must be a non-empty code "
+                  "such as USD", file=sys.stderr)
+            return 2
+        if args.cmd == "latest" and args.count < 1:
+            print("prooftab: --count must be at least 1", file=sys.stderr)
+            return 2
+        if args.cmd == "scan" and args.days < 1:
+            print("prooftab: --days must be at least 1", file=sys.stderr)
+            return 2
 
     if args.cmd == "list":
+        if args.days < 1:
+            print("prooftab: --days must be at least 1", file=sys.stderr)
+            return 2
         files = discover(args.source, args.days)
         if not files:
-            print("No session files found. Looked in: "
-                  + ", ".join(str(r) for r in session_roots(args.source)) or "(no roots)",
+            roots = ", ".join(str(r) for r in session_roots(args.source))
+            print("No session files found in the last "
+                  f"{args.days} day(s)."
+                  + (f" Existing session folders checked: {roots}"
+                     if roots else
+                     " No agent session folders exist on this machine yet."),
                   file=sys.stderr)
-            return 1
+            return 0
         for p in files:
             when = datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
-            print(f"{when}  {p}")
+            _emit(f"{when}  {p}")
         return 0
 
     if args.cmd == "digest":
@@ -2385,8 +2500,14 @@ def main(argv: list[str] | None = None) -> int:
         # No mtime cutoff: a past --week must still find its sessions;
         # build_digest filters by session start date. An empty period
         # still renders a digest (scheduled weekly file), exit 0.
-        sessions = [s for p in discover(args.source)
-                    for s in load_sessions(p)]
+        try:
+            sessions = [s for p in discover(args.source)
+                        for s in load_sessions(p)]
+        except OSError as exc:
+            print(f"prooftab: cannot read session file: "
+                  f"{exc.filename or ''} {exc.strerror or exc}".strip(),
+                  file=sys.stderr)
+            return 2
         digest = build_digest(sessions, start, end, label=label,
                               mode=args.mode, client_name=args.client,
                               project_name=args.project, rate=args.rate,
@@ -2400,32 +2521,48 @@ def main(argv: list[str] | None = None) -> int:
         else:
             text = render_digest_markdown(digest)
         if args.out:
-            Path(args.out).write_text(text, encoding="utf-8")
-            print(f"Wrote {args.out} "
-                  f"({digest['totals']['sessions']} session(s), "
-                  f"{label})", file=sys.stderr)
-        else:
-            print(text)
+            note = (f"({digest['totals']['sessions']} session(s), "
+                    f"{label})")
+            return 0 if _write_out(args.out, text, note) else 2
+        _emit(text)
         return 0
 
     if args.cmd == "file":
-        paths = [Path(p) for p in args.paths]
-        missing = [p for p in paths if not p.is_file()]
-        if missing:
-            print(f"Not found: {', '.join(str(m) for m in missing)}", file=sys.stderr)
-            return 1
+        paths = [Path(p).expanduser() for p in args.paths]
+        missing = [p for p in paths if not p.exists()]
+        not_files = [p for p in paths
+                     if p.exists() and not p.is_file()]
+        if missing or not_files:
+            if missing:
+                print("prooftab: session file not found: "
+                      + ", ".join(str(m) for m in missing),
+                      file=sys.stderr)
+            if not_files:
+                print("prooftab: not a regular file: "
+                      + ", ".join(str(m) for m in not_files),
+                      file=sys.stderr)
+            return 2
     elif args.cmd == "latest":
         paths = discover(args.source)  # newest by session start, below
         if not paths:
-            print("No session files found on this machine.", file=sys.stderr)
-            return 1
+            print("No session files found on this machine. "
+                  "Run `prooftab list` to see where ProofTab looks.",
+                  file=sys.stderr)
+            return 0
     else:  # scan
         paths = discover(args.source, args.days)
         if not paths:
-            print(f"No sessions in the last {args.days} days.", file=sys.stderr)
-            return 1
+            print(f"No sessions in the last {args.days} day(s).",
+                  file=sys.stderr)
+            return 0
 
-    sessions = [s for p in paths for s in load_sessions(p)]
+    try:
+        sessions = [s for p in paths for s in load_sessions(p)]
+    except OSError as exc:
+        print(f"prooftab: cannot read session file: "
+              f"{exc.filename or ''} {exc.strerror or exc}".strip(),
+              file=sys.stderr)
+        return 2
     sessions.sort(key=lambda s: s.started or datetime.min.replace(tzinfo=timezone.utc))
     if args.cmd == "latest":
         sessions = sessions[-args.count:]
@@ -2452,10 +2589,9 @@ def main(argv: list[str] | None = None) -> int:
                                prices=prices)
 
     if args.out:
-        Path(args.out).write_text(text, encoding="utf-8")
-        print(f"Wrote {args.out} ({len(sessions)} session(s))", file=sys.stderr)
-    else:
-        print(text)
+        note = f"({len(sessions)} session(s))"
+        return 0 if _write_out(args.out, text, note) else 2
+    _emit(text)
     return 0
 
 

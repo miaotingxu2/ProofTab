@@ -4,6 +4,38 @@ All notable changes to ProofTab are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.9.2] - 2026-12-27
+
+### Changed
+- CLI surface freeze audit, ahead of a future PyPI release. Help text
+  completed everywhere: top-level positioning, runnable examples, and
+  the exit-code contract; every subcommand and option now documents
+  its default (`--source`, `--count`, `--format`, `--currency`,
+  `--days`, …), and `digest --help` states that csv is per-session.
+- Exit codes unified: 0 on success — including "nothing found" for
+  `latest`/`scan`/`list`, matching `digest`'s empty-period behavior
+  (previously 1) — and 2 for bad arguments, config, and file errors.
+  Receipts go to stdout (or `--out`); notes and errors go to stderr.
+
+### Fixed
+- `--out` to an unwritable path no longer dumps a traceback; it
+  reports `prooftab: cannot write …` and exits 2. `--out` and `file`
+  paths now expand `~`. Unreadable session files fail the same clean
+  way, and `file` distinguishes "not found" from "not a regular
+  file" (both exit 2, previously 1).
+- Negative, zero, `nan` or `inf` `--rate` / `--billable-hours` are
+  rejected with exit 2 instead of printing negative money lines on a
+  receipt; a profile `rate = nan`/`inf` is rejected too. `--count`,
+  `scan --days` and `list --days` must be at least 1 (as `digest`
+  already required). `--currency` is trimmed/upper-cased like the
+  config value and must be non-empty.
+- Piping output into a closed pipe (`prooftab latest | head`) ends
+  quietly instead of raising `BrokenPipeError`.
+- Package metadata completed for PyPI: authors, explicit Markdown
+  readme, more keywords, description now names all four supported
+  agents. Still not published to PyPI (needs the maintainer's
+  account); install from GitHub as before. 64 unit tests (8 new).
+
 ## [0.9.1] - 2026-12-27
 
 ### Added

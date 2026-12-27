@@ -917,6 +917,122 @@ class ExamplesGallery(unittest.TestCase):
                     "%s links missing %s" % (doc.name, target))
 
 
+class CliSurface(unittest.TestCase):
+    """CLI freeze audit (v0.9.2): help, exit codes, error paths."""
+
+    def run_cli(self, argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = receipt.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_help_everywhere(self):
+        for argv in (["--help"], ["file", "--help"], ["latest", "--help"],
+                     ["scan", "--help"], ["digest", "--help"],
+                     ["list", "--help"], ["profiles", "--help"]):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                with self.assertRaises(SystemExit) as cm:
+                    receipt.main(argv)
+            self.assertEqual(cm.exception.code, 0, argv)
+            self.assertIn("usage: prooftab", out.getvalue(), argv)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            with self.assertRaises(SystemExit):
+                receipt.main(["--help"])
+        top = out.getvalue()
+        self.assertIn("Receipts for work your coding agent did", top)
+        self.assertIn("prooftab latest --client", top)
+        self.assertIn("Exit codes: 0", top)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            with self.assertRaises(SystemExit):
+                receipt.main(["latest", "--help"])
+        latest = out.getvalue()
+        for needle in ("(default all)", "(default 1)", "(default md)",
+                       "(default USD)", "$PROOFTAB_CONFIG"):
+            self.assertIn(needle, latest)
+
+    def test_invalid_numbers_exit_2(self):
+        fixture = str(FIXTURES / "codex-session.jsonl")
+        cases = (
+            ["file", fixture, "--rate", "-5"],
+            ["file", fixture, "--rate", "0"],
+            ["file", fixture, "--rate", "nan"],
+            ["file", fixture, "--rate", "inf"],
+            ["file", fixture, "--billable-hours", "-1"],
+            ["file", fixture, "--billable-hours", "nan"],
+            ["file", fixture, "--currency", "  "],
+            ["latest", "--count", "0"],
+            ["latest", "--count", "-2"],
+            ["scan", "--days", "0"],
+            ["scan", "--days", "-3"],
+            ["list", "--days", "0"],
+            ["digest", "--days", "0"],
+        )
+        for argv in cases:
+            code, out, err = self.run_cli(argv)
+            self.assertEqual(code, 2, argv)
+            self.assertEqual(out, "", argv)
+            self.assertIn("prooftab:", err, argv)
+            self.assertNotIn("Traceback", err, argv)
+
+    def test_profile_rate_nan_rejected(self):
+        with self.assertRaises(receipt.ConfigError):
+            receipt._validate_profile("defaults",
+                                      {"rate": float("nan")})
+        with self.assertRaises(receipt.ConfigError):
+            receipt._validate_profile("defaults",
+                                      {"rate": float("inf")})
+
+    def test_empty_results_exit_0(self):
+        with unittest.mock.patch.object(receipt, "discover",
+                                        return_value=[]):
+            for argv in (["latest"], ["scan"], ["list"]):
+                code, out, err = self.run_cli(argv)
+                self.assertEqual(code, 0, argv)
+                self.assertEqual(out, "", argv)
+                self.assertIn("No session", err, argv)
+
+    def test_file_errors_exit_2(self):
+        code, out, err = self.run_cli(["file", "/nonexistent/x.jsonl"])
+        self.assertEqual(code, 2)
+        self.assertIn("session file not found", err)
+        code, out, err = self.run_cli(["file", str(FIXTURES)])
+        self.assertEqual(code, 2)
+        self.assertIn("not a regular file", err)
+
+    def test_out_failure_exit_2_no_traceback(self):
+        fixture = str(FIXTURES / "codex-session.jsonl")
+        for argv in (["file", fixture, "--out", "/nonexistent-dir/x.md"],
+                     ["digest", "--out", "/nonexistent-dir/x.md"]):
+            code, out, err = self.run_cli(argv)
+            self.assertEqual(code, 2, argv)
+            self.assertIn("cannot write", err, argv)
+            self.assertNotIn("Traceback", err, argv)
+
+    def test_out_success_and_currency_normalized(self):
+        fixture = str(FIXTURES / "codex-session.jsonl")
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "receipt.md"
+            code, out, err = self.run_cli(
+                ["file", fixture, "--rate", "80", "--currency", "eur",
+                 "--out", str(target)])
+            self.assertEqual(code, 0)
+            self.assertEqual(out, "")  # receipt to file, note to stderr
+            self.assertIn("Wrote", err)
+            self.assertIn("EUR/h", target.read_text(encoding="utf-8"))
+
+    def test_broken_pipe_is_quiet(self):
+        class BrokenStdout(io.StringIO):
+            def write(self, text):
+                raise BrokenPipeError
+
+        with unittest.mock.patch.object(sys, "stdout", BrokenStdout()):
+            receipt._emit("receipt text")  # must not raise
+
+
 class Version(unittest.TestCase):
     def test_version_flag(self):
         out = io.StringIO()
