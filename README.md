@@ -46,7 +46,32 @@ python3 prooftab.py latest --client "Acme Store" --rate 80 \
 
 # see what session files exist
 python3 prooftab.py list
+
+# reuse a saved client preset (see Client profiles below)
+python3 prooftab.py latest --profile acme --out receipt.html
 ```
+
+## Client profiles
+
+Stop retyping `--client/--project/--rate` for every receipt. Save presets
+in `~/.prooftab.toml`:
+
+```toml
+[defaults]
+currency = "USD"
+format = "html"
+
+[profiles.acme]
+client = "Acme Store"
+project = "Shop fixes"
+rate = 80
+```
+
+Then `prooftab latest --profile acme`. Explicit flags override the
+profile, which overrides `[defaults]`. `prooftab profiles` lists what is
+defined; `--config PATH` (or `$PROOFTAB_CONFIG`) uses another file.
+Billable hours cannot be preset on purpose — confirm them per receipt
+with `--billable-hours`.
 
 On Windows, use `python` instead of `python3`. Session files are
 discovered automatically:
@@ -64,6 +89,8 @@ discovered automatically:
 | `--rate 80 --currency USD` | Adds an indicative value line from agent wall-clock time |
 | `--billable-hours 2.5` | Confirmed billable hours; replaces the estimate |
 | `--format md\|html\|json\|csv` | Output format (`html` = printable client receipt) |
+| `--profile acme` | Saved preset from `~/.prooftab.toml` (flags override it) |
+| `--config path.toml` | Use a different config file |
 | `--out file.md` | Write to a file instead of stdout |
 
 ## What a receipt contains

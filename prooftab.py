@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 __version__ = VERSION
 
 # ---------------------------------------------------------------- redaction
@@ -707,6 +707,173 @@ def render_csv(sessions: list[Session]) -> str:
     return buf.getvalue()
 
 
+# ------------------------------------------------------------- client profiles
+#
+# Optional ~/.prooftab.toml with saved client/project/rate presets:
+#
+#     [defaults]
+#     currency = "USD"
+#     format = "html"
+#
+#     [profiles.acme]
+#     client = "Acme Store"
+#     project = "Shop fixes"
+#     rate = 80
+#
+# Then: prooftab latest --profile acme
+# Explicit CLI flags always win over the profile, which wins over
+# [defaults]. Billable hours are deliberately NOT a profile setting:
+# they are confirmed per receipt, never preset.
+
+_PROFILE_KEYS = ("client", "project", "rate", "currency", "mode", "format")
+_PROFILE_MODES = ("client", "internal")
+_PROFILE_FORMATS = ("md", "html", "json", "csv")
+
+
+class ConfigError(Exception):
+    """A ~/.prooftab.toml problem the user can fix (never a traceback)."""
+
+
+def default_config_path() -> Path:
+    env = os.environ.get("PROOFTAB_CONFIG")
+    return Path(env).expanduser() if env else Path.home() / ".prooftab.toml"
+
+
+def _parse_toml_fallback(text: str) -> dict:
+    """Minimal TOML subset for Python 3.10 (no tomllib): [section] and
+    [profiles.name] headers plus string/number/bool values. Anything
+    richer raises ConfigError instead of being silently misread."""
+    root: dict = {}
+    current = root
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]") and "=" not in line:
+            parts = [p.strip().strip("\"'") for p in line[1:-1].split(".")]
+            if not all(parts):
+                raise ConfigError(f"config line {lineno}: bad section header")
+            current = root
+            for part in parts:
+                nxt = current.setdefault(part, {})
+                if not isinstance(nxt, dict):
+                    raise ConfigError(f"config line {lineno}: "
+                                      f"'{part}' is not a section")
+                current = nxt
+            continue
+        m = re.match(r"^([A-Za-z0-9_-]+)\s*=\s*(.+)$", line)
+        if not m:
+            raise ConfigError(f"config line {lineno}: cannot parse "
+                              f"{raw.strip()!r} (supported: key = "
+                              f'"string", number, or true/false)')
+        key, value = m.group(1), m.group(2).strip()
+        # strip a trailing comment that is outside quotes
+        if value[:1] in "\"'":
+            quote = value[0]
+            end = value.find(quote, 1)
+            if end == -1:
+                raise ConfigError(f"config line {lineno}: unterminated string")
+            parsed = value[1:end]
+            rest = value[end + 1:].strip()
+            if rest and not rest.startswith("#"):
+                raise ConfigError(f"config line {lineno}: trailing "
+                                  f"characters after string")
+        else:
+            value = value.split("#", 1)[0].strip()
+            if value in ("true", "false"):
+                parsed = value == "true"
+            else:
+                try:
+                    parsed = int(value)
+                except ValueError:
+                    try:
+                        parsed = float(value)
+                    except ValueError:
+                        raise ConfigError(
+                            f"config line {lineno}: unsupported value "
+                            f"{value!r}; quote strings") from None
+        current[key] = parsed
+    return root
+
+
+def load_config(path: Path | None = None) -> dict:
+    """Read the config file. A missing default file means no profiles;
+    an explicitly named missing file is an error."""
+    explicit = path is not None
+    cfg_path = path if explicit else default_config_path()
+    if not cfg_path.is_file():
+        if explicit:
+            raise ConfigError(f"config file not found: {cfg_path}")
+        return {}
+    text = cfg_path.read_text(encoding="utf-8", errors="replace")
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # Python 3.10
+        return _parse_toml_fallback(text)
+    try:
+        return tomllib.loads(text)
+    except Exception as exc:  # tomllib.TOMLDecodeError, version-dependent
+        raise ConfigError(f"invalid TOML in {cfg_path}: {exc}") from None
+
+
+def _validate_profile(name: str, values) -> dict:
+    if not isinstance(values, dict):
+        raise ConfigError(f"[{name}] must be a table of settings")
+    out = {}
+    for key, value in values.items():
+        if key in ("billable_hours", "billable-hours"):
+            raise ConfigError(
+                f"[{name}] billable hours cannot be preset in a profile; "
+                "confirm them per receipt with --billable-hours")
+        if key not in _PROFILE_KEYS:
+            raise ConfigError(
+                f"[{name}] unknown setting {key!r}; allowed: "
+                + ", ".join(_PROFILE_KEYS))
+        if key == "rate":
+            if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                    or value <= 0:
+                raise ConfigError(f"[{name}] rate must be a positive number")
+            out[key] = float(value)
+        elif key == "mode":
+            if value not in _PROFILE_MODES:
+                raise ConfigError(f"[{name}] mode must be one of "
+                                  + ", ".join(_PROFILE_MODES))
+            out[key] = value
+        elif key == "format":
+            if value not in _PROFILE_FORMATS:
+                raise ConfigError(f"[{name}] format must be one of "
+                                  + ", ".join(_PROFILE_FORMATS))
+            out[key] = value
+        else:  # client / project / currency: non-empty strings
+            if not isinstance(value, str) or not value.strip():
+                raise ConfigError(f"[{name}] {key} must be a non-empty string")
+            out[key] = value.strip().upper() if key == "currency" \
+                else value.strip()
+    return out
+
+
+def list_profiles(config: dict) -> dict:
+    """Validated {name: settings} for every [profiles.<name>] section."""
+    profiles = config.get("profiles") or {}
+    if not isinstance(profiles, dict):
+        raise ConfigError("[profiles] must contain [profiles.<name>] sections")
+    return {name: _validate_profile(f"profiles.{name}", values)
+            for name, values in sorted(profiles.items())}
+
+
+def resolve_settings(config: dict, profile_name: str | None) -> dict:
+    """[defaults] merged under the named profile (CLI flags applied later)."""
+    settings = _validate_profile("defaults", config.get("defaults") or {})
+    if profile_name:
+        profiles = list_profiles(config)
+        if profile_name not in profiles:
+            known = ", ".join(profiles) or "(none defined)"
+            raise ConfigError(f"unknown profile {profile_name!r}; "
+                              f"available: {known}")
+        settings.update(profiles[profile_name])
+    return settings
+
+
 # ----------------------------------------------------------------------- CLI
 
 def main(argv: list[str] | None = None) -> int:
@@ -718,14 +885,22 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def common(p):
-        p.add_argument("--format", choices=["md", "html", "json", "csv"], default="md")
-        p.add_argument("--mode", choices=["client", "internal"], default="client",
+        # None defaults let us tell "flag given" from "use the profile".
+        p.add_argument("--profile", default=None,
+                       help="saved preset from ~/.prooftab.toml "
+                            "([profiles.<name>]); flags override it")
+        p.add_argument("--config", default=None,
+                       help="config file path (default ~/.prooftab.toml "
+                            "or $PROOFTAB_CONFIG)")
+        p.add_argument("--format", choices=["md", "html", "json", "csv"],
+                       default=None)
+        p.add_argument("--mode", choices=["client", "internal"], default=None,
                        help="client mode redacts emails and trims detail (default)")
-        p.add_argument("--client", default="", help="client name for the header")
-        p.add_argument("--project", default="", help="report title / project name")
+        p.add_argument("--client", default=None, help="client name for the header")
+        p.add_argument("--project", default=None, help="report title / project name")
         p.add_argument("--rate", type=float, default=None,
                        help="hourly rate for the indicative value line")
-        p.add_argument("--currency", default="USD")
+        p.add_argument("--currency", default=None)
         p.add_argument("--billable-hours", type=float, default=None,
                        help="confirmed billable hours (overrides the estimate)")
         p.add_argument("--out", default="", help="write to this file instead of stdout")
@@ -748,7 +923,54 @@ def main(argv: list[str] | None = None) -> int:
     p_list.add_argument("--source", choices=["codex", "claude", "all"], default="all")
     p_list.add_argument("--days", type=int, default=30)
 
+    p_profiles = sub.add_parser(
+        "profiles", help="list saved client profiles from ~/.prooftab.toml")
+    p_profiles.add_argument("--config", default=None,
+                            help="config file path (default ~/.prooftab.toml)")
+
     args = ap.parse_args(argv)
+
+    if args.cmd == "profiles":
+        try:
+            config = load_config(Path(args.config).expanduser()
+                                 if args.config else None)
+            profiles = list_profiles(config)
+            defaults = _validate_profile("defaults",
+                                         config.get("defaults") or {})
+        except ConfigError as exc:
+            print(f"prooftab: {exc}", file=sys.stderr)
+            return 2
+        if defaults:
+            bits = ", ".join(f"{k}={v:g}" if isinstance(v, float) else f"{k}={v}" for k, v in sorted(defaults.items()))
+            print(f"defaults: {bits}")
+        if not profiles:
+            print("No profiles defined. Create ~/.prooftab.toml with e.g.:\n\n"
+                  "  [profiles.acme]\n"
+                  '  client = "Acme Store"\n'
+                  '  project = "Shop fixes"\n'
+                  "  rate = 80\n"
+                  '  currency = "USD"\n\n'
+                  "then run: prooftab latest --profile acme")
+            return 0
+        for name, values in profiles.items():
+            bits = ", ".join(f"{k}={v:g}" if isinstance(v, float) else f"{k}={v}" for k, v in sorted(values.items()))
+            print(f"{name}: {bits}" if bits else f"{name}: (empty)")
+        return 0
+
+    if args.cmd != "list":
+        # Resolve settings: explicit flag > profile > [defaults] > built-in.
+        try:
+            config = load_config(Path(args.config).expanduser()
+                                 if args.config else None)
+            settings = resolve_settings(config, args.profile)
+        except ConfigError as exc:
+            print(f"prooftab: {exc}", file=sys.stderr)
+            return 2
+        for key, builtin in (("format", "md"), ("mode", "client"),
+                             ("client", ""), ("project", ""),
+                             ("rate", None), ("currency", "USD")):
+            if getattr(args, key) is None:
+                setattr(args, key, settings.get(key, builtin))
 
     if args.cmd == "list":
         files = discover(args.source, args.days)

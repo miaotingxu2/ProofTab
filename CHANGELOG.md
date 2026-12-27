@@ -4,6 +4,21 @@ All notable changes to ProofTab are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-27
+
+### Added
+- Client profiles: save client/project/rate/currency/mode/format presets
+  in `~/.prooftab.toml` (`[profiles.<name>]`, plus optional `[defaults]`)
+  and reuse them with `--profile <name>` on `file`/`latest`/`scan`.
+  Explicit flags override the profile, which overrides `[defaults]`.
+  `--config PATH` (or `$PROOFTAB_CONFIG`) points at another file, and
+  `prooftab profiles` lists what is defined. Unknown profiles/settings
+  and invalid values fail with a clear message, not a traceback.
+  Billable hours deliberately cannot be preset — they are confirmed per
+  receipt with `--billable-hours`, never carried over from a profile.
+  Still zero dependencies (stdlib `tomllib` on Python 3.11+, a small
+  built-in parser for the documented subset on 3.10).
+
 ## [0.3.0] - 2026-12-27
 
 ### Added
