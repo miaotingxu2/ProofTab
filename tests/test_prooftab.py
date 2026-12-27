@@ -1,9 +1,13 @@
 import contextlib
 import io
+import json
+import os
 import re
+import shutil
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -289,6 +293,155 @@ class ClientProfiles(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("acme:", out.getvalue())
         self.assertIn("beta:", out.getvalue())
+
+
+class WeeklyDigest(unittest.TestCase):
+    def _session(self, source, started, minutes=30, prompt="Fix it",
+                 files=("a.py",), tests=((0,),), usage=None):
+        from datetime import datetime, timedelta, timezone
+        s = receipt.Session(source=source, path="x", cwd="/home/dev/shop")
+        # naive datetimes in tests mean local wall time, any CI timezone
+        s.started = started if started.tzinfo else started.astimezone()
+        s.ended = s.started + timedelta(minutes=minutes)
+        s.prompts = [prompt]
+        s.assistant_messages = ["Done."]
+        for f in files:
+            s.files_changed[f] += 1
+        for (code,) in tests:
+            s.commands.append(receipt.Command("python -m pytest -q", code))
+        s.usage.update(usage or {"input_tokens": 1000,
+                                 "output_tokens": 200})
+        return s
+
+    def _sessions(self):
+        from datetime import datetime
+        return [
+            self._session("codex", datetime(2026, 12, 21, 10, 0,
+                                            ),
+                          prompt="Fix checkout, api_key=sk-EXAMPLEKEY1234567890"
+                                 " mail dev@example.com"),
+            self._session("claude", datetime(2026, 12, 21, 15, 0,
+                                             ),
+                          files=("a.py", "b.py"), tests=((0,), (1,))),
+            self._session("gemini", datetime(2026, 12, 24, 9, 0,
+                                             ),
+                          minutes=60),
+            # outside the window: must be excluded
+            self._session("aider", datetime(2026, 12, 28, 9, 0,
+                                            )),
+        ]
+
+    def _digest(self, **kw):
+        from datetime import date
+        start, end, label = receipt.digest_window(week="2026-W52")
+        return receipt.build_digest(self._sessions(), start, end,
+                                    label=label, **kw)
+
+    def test_window_days_and_week(self):
+        from datetime import date
+        start, end, label = receipt.digest_window(
+            days=7, today=date(2026, 12, 27))
+        self.assertEqual((start, end), (date(2026, 12, 21),
+                                        date(2026, 12, 28)))
+        start, end, label = receipt.digest_window(week="2026-W52")
+        self.assertEqual((start, end), (date(2026, 12, 21),
+                                        date(2026, 12, 28)))
+        self.assertIn("2026-W52", label)
+        for bad in ({"week": "2026-52"}, {"week": "2026-W99"},
+                    {"days": 0}):
+            with self.assertRaises(ValueError, msg=str(bad)):
+                receipt.digest_window(**bad)
+
+    def test_grouping_and_cross_agent_totals(self):
+        d = self._digest(client_name="Acme", rate=80)
+        self.assertEqual(len(d["days"]), 7)
+        self.assertEqual(d["days"][0]["session_count"], 2)   # Mon: 2 agents
+        self.assertEqual(d["days"][3]["session_count"], 1)   # Thu: gemini
+        t = d["totals"]
+        self.assertEqual(t["sessions"], 3)                   # aider excluded
+        self.assertEqual(t["agents"], {"claude": 1, "codex": 1,
+                                       "gemini": 1})
+        self.assertEqual(t["agent_seconds"], 30 * 60 + 30 * 60 + 60 * 60)
+        self.assertEqual(t["files_changed"], 2)              # a.py deduped
+        self.assertEqual((t["tests_run"], t["tests_passed"],
+                          t["tests_failed"]), (4, 3, 1))
+        self.assertEqual(t["usage"]["input_tokens"], 3000)
+        # indicative: 2h wall clock x 80, labelled estimate, not billable
+        self.assertEqual(d["value"]["kind"], "indicative")
+        self.assertEqual(d["value"]["amount"], 160.0)
+        self.assertIn("not billable", d["footnote"])
+
+    def test_empty_week_renders(self):
+        from datetime import date
+        start, end, label = receipt.digest_window(week="2026-W01")
+        d = receipt.build_digest([], start, end, label=label)
+        self.assertEqual(d["totals"]["sessions"], 0)
+        self.assertIn("No sessions recorded in this period.",
+                      receipt.render_digest_markdown(d))
+        self.assertIn("No sessions recorded in this period.",
+                      receipt.render_digest_html(d))
+        self.assertEqual(json.loads(json.dumps(d))["totals"]["sessions"], 0)
+
+    def test_redaction_all_formats(self):
+        d = self._digest(client_name="Acme", rate=80)
+        for text in (receipt.render_digest_markdown(d),
+                     receipt.render_digest_html(d),
+                     json.dumps(d)):
+            self.assertNotIn("EXAMPLEKEY1234567890", text)
+            self.assertNotIn("dev@example.com", text)
+            self.assertIn("[REDACTED]", text)
+        md = receipt.render_digest_markdown(d)
+        self.assertIn("2026-W52", md)
+        self.assertIn("| 2026-12-21 Mon | 2 |", md)
+        self.assertIn("Indicative value", md)
+
+    def test_html_escapes_and_billable_confirmed(self):
+        from datetime import datetime
+        evil = self._session(
+            "codex", datetime(2026, 12, 22, 10, 0, ),
+            prompt='<script>alert("x")</script>')
+        start, end, label = receipt.digest_window(week="2026-W52")
+        d = receipt.build_digest([evil], start, end, label=label,
+                                 rate=80, billable_hours=3)
+        page = receipt.render_digest_html(d)
+        self.assertNotIn("<script>alert", page)
+        self.assertIn("&lt;script&gt;", page)
+        self.assertNotIn("https://", page)
+        self.assertEqual(d["value"]["kind"], "billable")
+        self.assertIn("$240.00", page)
+        self.assertIn("confirmed", page)
+        self.assertIn("Billable (confirmed): 3 h",
+                      receipt.render_digest_markdown(d))
+
+    def test_cli_digest_with_fixture_home(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sessions_dir = Path(tmp) / "sessions"
+            sessions_dir.mkdir()
+            shutil.copy(FIXTURES / "codex-session.jsonl", sessions_dir)
+            env = {"CODEX_HOME": tmp, "CLAUDE_CONFIG_DIR": tmp,
+                   "GEMINI_CLI_HOME": tmp}
+            out = io.StringIO()
+            with unittest.mock.patch.dict(os.environ, env):
+                with contextlib.redirect_stdout(out):
+                    code = receipt.main(
+                        ["digest", "--source", "codex",
+                         "--week", "2026-W52", "--client", "Acme",
+                         "--rate", "80", "--format", "json"])
+            self.assertEqual(code, 0)
+            d = json.loads(out.getvalue())
+            self.assertEqual(d["totals"]["sessions"], 1)
+            self.assertEqual(d["client"], "Acme")
+            self.assertNotIn("EXAMPLEKEY1234567890", out.getvalue())
+
+    def test_cli_digest_rejects_csv_and_conflicts(self):
+        for argv in (["digest", "--format", "csv"],
+                     ["digest", "--days", "7", "--week", "2026-W52"],
+                     ["digest", "--week", "nope"]):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = receipt.main(argv)
+            self.assertEqual(code, 2, argv)
+            self.assertIn("prooftab:", err.getvalue())
 
 
 class Version(unittest.TestCase):

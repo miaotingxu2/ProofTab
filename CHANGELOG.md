@@ -4,6 +4,22 @@ All notable changes to ProofTab are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] - 2026-12-27
+
+### Added
+- Weekly digest mode: `prooftab digest` aggregates all supported
+  agents' sessions over a calendar window — last N local days
+  (`--days`, default 7) or one ISO week (`--week 2026-W52`,
+  Monday–Sunday) — into a per-day summary: sessions, agent wall-clock
+  time, files changed, test pass/fail per day and for the whole
+  period, sessions by agent, token totals, and an indicative value
+  (with `--rate`) or confirmed billable line (only with explicit
+  `--billable-hours`; never preset). Supports `--profile` and
+  `--format md|html|json` with the same client-mode redaction as
+  receipts; `--out` writes the file. An empty period still renders a
+  zero digest with exit 0, so it can run on a schedule. Sample in
+  `examples/sample-digest.md`. 37 unit tests.
+
 ## [0.5.0] - 2026-12-27
 
 ### Added

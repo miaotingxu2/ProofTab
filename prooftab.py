@@ -24,10 +24,10 @@ import re
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 __version__ = VERSION
 
 # ---------------------------------------------------------------- redaction
@@ -1032,6 +1032,394 @@ def render_csv(sessions: list[Session]) -> str:
     return buf.getvalue()
 
 
+# ------------------------------------------------------------ weekly digest
+#
+# `prooftab digest` aggregates every supported agent's sessions over a
+# calendar window (last N local days, or one ISO week) into a per-day
+# summary a freelancer can send a client every week. Same redaction and
+# honesty rules as receipts: wall-clock agent time is never billable
+# time, and billable hours only appear when explicitly confirmed.
+
+_SOURCE_LABEL = {"codex": "Codex", "claude": "Claude Code",
+                 "gemini": "Gemini CLI", "aider": "Aider"}
+
+
+def digest_window(days: int | None = None, week: str | None = None,
+                  today: date | None = None) -> tuple[date, date, str]:
+    """(start, end_exclusive, label) in local calendar days.
+
+    --days N covers today and the N-1 days before it; --week 2026-W52
+    covers that ISO week, Monday to Sunday.
+    """
+    if week:
+        m = re.match(r"^(\d{4})-W(\d{2})$", week.strip())
+        if not m:
+            raise ValueError(f"invalid --week {week!r}; use ISO form "
+                             "YYYY-Www, e.g. 2026-W52")
+        try:
+            start = date.fromisocalendar(int(m.group(1)), int(m.group(2)), 1)
+        except ValueError:
+            raise ValueError(f"invalid ISO week {week!r}") from None
+        end = start + timedelta(days=7)
+        label = f"{week.strip()} ({start.isoformat()} to " \
+                f"{(end - timedelta(days=1)).isoformat()})"
+        return start, end, label
+    if days is None:
+        days = 7
+    if days < 1:
+        raise ValueError("--days must be at least 1")
+    today = today or datetime.now().astimezone().date()
+    start = today - timedelta(days=days - 1)
+    end = today + timedelta(days=1)
+    label = f"{start.isoformat()} to {today.isoformat()}"
+    return start, end, label
+
+
+def _tests_text(run: int, passed: int, failed: int) -> str:
+    if not run:
+        return "no test runs"
+    bits = []
+    if passed:
+        bits.append(f"{passed} passed")
+    if failed:
+        bits.append(f"{failed} failed")
+    unknown = run - passed - failed
+    if unknown:
+        bits.append(f"{unknown} unknown result")
+    return f"{run} test run(s): " + ", ".join(bits)
+
+
+def _session_brief(s: Session, mode: str) -> dict:
+    client = mode == "client"
+    clean = (lambda t: redact(t, emails=client))
+    tests = s.tests_run
+    return {
+        "source": s.source,
+        "agent": _SOURCE_LABEL.get(s.source, s.source),
+        "started": s.started.isoformat() if s.started else None,
+        "time": s.started.astimezone().strftime("%H:%M") if s.started else "",
+        "duration_seconds": int(s.duration.total_seconds()) if s.duration else None,
+        "project_dir": s.cwd,
+        "models": sorted(s.models),
+        "prompts": len(s.prompts),
+        "first_prompt": clean(_short(s.prompts[0], 280 if client else 500))
+        if s.prompts else "",
+        "outcome": clean(_short(s.assistant_messages[-1], 280))
+        if s.assistant_messages else "",
+        "files_changed": sorted(s.files_changed),
+        "tests_run": len(tests),
+        "tests_passed": sum(1 for c in tests if c.exit_code == 0),
+        "tests_failed": sum(1 for c in tests if c.exit_code not in (0, None)),
+        "usage": dict(sorted(s.usage.items())),
+        "errors": len(s.errors),
+    }
+
+
+def _totals(briefs: list[dict]) -> dict:
+    files: set[str] = set()
+    usage: Counter = Counter()
+    agents: Counter = Counter()
+    for b in briefs:
+        files.update(b["files_changed"])
+        usage.update(b["usage"])
+        agents[b["source"]] += 1
+    return {
+        "sessions": len(briefs),
+        "agent_seconds": sum(b["duration_seconds"] or 0 for b in briefs),
+        "files_changed": len(files),
+        "files": sorted(files),
+        "tests_run": sum(b["tests_run"] for b in briefs),
+        "tests_passed": sum(b["tests_passed"] for b in briefs),
+        "tests_failed": sum(b["tests_failed"] for b in briefs),
+        "usage": dict(sorted(usage.items())),
+        "agents": dict(sorted(agents.items())),
+    }
+
+
+def build_digest(sessions: list[Session], start: date, end: date,
+                 label: str = "", mode: str = "client",
+                 client_name: str = "", project_name: str = "",
+                 rate: float | None = None, currency: str = "USD",
+                 billable_hours: float | None = None) -> dict:
+    """Group sessions by local calendar day inside [start, end)."""
+    by_day: dict[date, list[dict]] = {}
+    undated = 0
+    for s in sessions:
+        if s.started is None:
+            undated += 1
+            continue
+        day = s.started.astimezone().date()
+        if start <= day < end:
+            by_day.setdefault(day, []).append(_session_brief(s, mode))
+    days = []
+    all_briefs: list[dict] = []
+    day = start
+    while day < end:
+        briefs = sorted(by_day.get(day, []),
+                        key=lambda b: b["started"] or "")
+        all_briefs.extend(briefs)
+        entry = {"date": day.isoformat(),
+                 "weekday": day.strftime("%A"),
+                 "sessions": briefs}
+        entry.update(_totals(briefs))
+        entry["sessions"] = briefs  # list, not the totals count
+        entry["session_count"] = len(briefs)
+        days.append(entry)
+        day += timedelta(days=1)
+    totals = _totals(all_briefs)
+    if billable_hours is not None and rate:
+        value = {"kind": "billable", "amount": round(billable_hours * rate, 2),
+                 "currency": currency, "rate": rate,
+                 "billable_hours": billable_hours}
+        footnote = ("Billable hours above were confirmed explicitly for "
+                    "this digest; agent wall-clock time is not billable "
+                    "time and is shown for reference only.")
+    elif rate and totals["agent_seconds"]:
+        value = {"kind": "indicative",
+                 "amount": round(totals["agent_seconds"] / 3600 * rate, 2),
+                 "currency": currency, "rate": rate,
+                 "billable_hours": None}
+        footnote = ("Indicative value is an estimate from agent "
+                    "wall-clock time only — confirm billable hours "
+                    "before invoicing. Agent wall-clock time is not "
+                    "billable time.")
+    else:
+        value = {"kind": "none", "amount": None, "currency": currency,
+                 "rate": rate, "billable_hours": billable_hours}
+        footnote = ("Agent wall-clock time is not billable time; it is "
+                    "shown for reference only.")
+    return {
+        "title": project_name or "Weekly digest",
+        "client": client_name,
+        "mode": mode,
+        "period": {"start": start.isoformat(),
+                   "end": (end - timedelta(days=1)).isoformat(),
+                   "label": label or
+                   f"{start.isoformat()} to "
+                   f"{(end - timedelta(days=1)).isoformat()}"},
+        "generated": datetime.now().astimezone().strftime("%Y-%m-%d %H:%M"),
+        "totals": totals,
+        "value": value,
+        "days": days,
+        "undated_sessions_excluded": undated,
+        "footnote": footnote,
+    }
+
+
+def _value_line(digest: dict) -> str:
+    v = digest["value"]
+    if v["kind"] == "billable":
+        return (f"Billable (confirmed): {v['billable_hours']:g} h × "
+                f"{v['rate']:g} {v['currency']} = "
+                f"{v['amount']:,.2f} {v['currency']}")
+    if v["kind"] == "indicative":
+        return (f"Indicative value at {v['rate']:g} {v['currency']}/h of "
+                f"agent wall-clock time: {v['amount']:,.2f} "
+                f"{v['currency']} (estimate only)")
+    return ""
+
+
+def render_digest_markdown(digest: dict) -> str:
+    client = digest["mode"] == "client"
+    t = digest["totals"]
+    out = [f"# {digest['title']}", ""]
+    if digest["client"]:
+        out.append(f"Prepared for: **{digest['client']}**  ")
+    out.append(f"Period: **{digest['period']['label']}**  ")
+    out.append(f"Generated: {digest['generated']}  ")
+    out.append(f"Sessions covered: **{t['sessions']}**")
+    out.append("")
+    out.append("## Week summary")
+    out.append("")
+    out.append("- Agent time (wall clock): **"
+               + _fmt_duration(timedelta(seconds=t["agent_seconds"])) + "**")
+    out.append(f"- Files changed: **{t['files_changed']}**")
+    out.append("- Tests: **" + _tests_text(t["tests_run"], t["tests_passed"],
+                                           t["tests_failed"]) + "**")
+    if t["agents"]:
+        bits = ", ".join(
+            f"{_SOURCE_LABEL.get(k, k)} ×{n}"
+            for k, n in t["agents"].items())
+        out.append(f"- Sessions by agent: {bits}")
+    if t["usage"]:
+        bits = ", ".join(f"{k}: {v:,}" for k, v in t["usage"].items())
+        out.append(f"- Model usage: {bits}")
+    line = _value_line(digest)
+    if line:
+        out.append(f"- {line}")
+    out.append("")
+    out.append("| Day | Sessions | Agent time | Files | Tests |")
+    out.append("|---|---:|---:|---:|---|")
+    for d in digest["days"]:
+        when = f"{d['date']} {d['weekday'][:3]}"
+        span = _fmt_duration(timedelta(seconds=d["agent_seconds"])) \
+            if d["sessions"] else "—"
+        tests = _tests_text(d["tests_run"], d["tests_passed"],
+                            d["tests_failed"]) if d["sessions"] else "—"
+        out.append(f"| {when} | {d['session_count']} "
+                   f"| {span} | {d['files_changed']} | {tests} |")
+    out.append("")
+    if not t["sessions"]:
+        out.append("No sessions recorded in this period.")
+        out.append("")
+    for d in digest["days"]:
+        if not d["sessions"]:
+            continue
+        out.append(f"## {d['date']} ({d['weekday']})")
+        out.append("")
+        for b in d["sessions"]:
+            head = f"- **{b['time']} {b['agent']}**"
+            if b["duration_seconds"] is not None:
+                span = _fmt_duration(timedelta(seconds=b["duration_seconds"]))
+                head += f" ({span})"
+            if b["first_prompt"]:
+                head += f" — {b['first_prompt']}"
+            out.append(head)
+            detail = []
+            if b["project_dir"]:
+                detail.append(f"project `{b['project_dir']}`")
+            if b["files_changed"]:
+                shown = b["files_changed"][:8] if client \
+                    else b["files_changed"]
+                files = ", ".join(f"`{p}`" for p in shown)
+                extra = len(b["files_changed"]) - len(shown)
+                if extra > 0:
+                    files += f", …and {extra} more"
+                detail.append(f"files: {files}")
+            if b["tests_run"]:
+                detail.append(_tests_text(b["tests_run"], b["tests_passed"],
+                                          b["tests_failed"]))
+            if b["errors"]:
+                detail.append(f"{b['errors']} error(s) recorded")
+            if detail:
+                out.append("  - " + "; ".join(detail))
+            if b["outcome"]:
+                out.append(f"  - Outcome: {b['outcome']}")
+        out.append("")
+    out.append("---")
+    out.append(digest["footnote"])
+    out.append("Generated locally from agent session transcripts. "
+               "Secrets and email addresses are redacted"
+               + (" in client mode." if client
+                  else " (emails kept in internal mode)."))
+    if digest["undated_sessions_excluded"]:
+        out.append(f"{digest['undated_sessions_excluded']} session(s) "
+                   "without timestamps could not be placed in a period "
+                   "and were excluded.")
+    out.append("")
+    return "\n".join(out)
+
+
+def render_digest_html(digest: dict) -> str:
+    """Printable weekly digest page; same shell as the HTML receipt."""
+    client = digest["mode"] == "client"
+    esc = lambda t: html.escape(str(t), quote=True)  # noqa: E731
+    t = digest["totals"]
+    v = digest["value"]
+    if v["kind"] in ("billable", "indicative"):
+        value = _fmt_money(v["amount"], v["currency"])
+        value_label = (f"Billable {v['billable_hours']:g} h × "
+                       f"{v['rate']:g} {v['currency']}/h (confirmed)"
+                       if v["kind"] == "billable" else
+                       f"Indicative value at {v['rate']:g} "
+                       f"{v['currency']}/h*")
+    elif t["usage"]:
+        value = f"{sum(t['usage'].values()):,}"
+        value_label = "Model usage (tokens, as recorded)"
+    else:
+        value, value_label = str(t["sessions"]), "Sessions covered"
+    meta_bits = []
+    if digest["client"]:
+        meta_bits.append(f"Prepared for <b>{esc(digest['client'])}</b>")
+    meta_bits.append(f"Period <b>{esc(digest['period']['label'])}</b>")
+    meta_bits.append(f"Sessions covered: <b>{t['sessions']}</b>")
+    tests_label = "Test runs"
+    if t["tests_run"]:
+        tests_label += f" · {t['tests_passed']} passed"
+        if t["tests_failed"]:
+            tests_label += f", {t['tests_failed']} failed"
+    out = [
+        "<!doctype html>",
+        '<html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">',
+        f"<title>{esc(digest['title'])} · ProofTab weekly digest</title>",
+        f"<style>{_HTML_CSS}</style></head><body><main class=\"page\">",
+        '<header class="hero">',
+        '<div class="top"><div class="brand">Proof<span>Tab</span></div></div>',
+        f"<h1>{esc(digest['title'])}</h1>",
+        '<div class="meta">' + " &nbsp;·&nbsp; ".join(meta_bits) + "</div>",
+        "</header>",
+        '<div class="body">',
+        '<div class="grid">',
+        '<div class="stat"><b>'
+        + esc(_fmt_duration(timedelta(seconds=t["agent_seconds"])))
+        + "</b><small>Agent time (wall clock)</small></div>",
+        f'<div class="stat"><b>{t["files_changed"]}</b>'
+        "<small>Files changed</small></div>",
+        f'<div class="stat"><b>{t["tests_run"]}</b>'
+        f"<small>{esc(tests_label)}</small></div>",
+        f'<div class="stat accent"><b>{esc(value)}</b>'
+        f"<small>{esc(value_label)}</small></div>",
+        "</div>",
+        "<h2>By day</h2>",
+    ]
+    if not t["sessions"]:
+        out.append('<section class="session">No sessions recorded in '
+                   "this period.</section>")
+    for d in digest["days"]:
+        if not d["sessions"]:
+            continue
+        span = _fmt_duration(timedelta(seconds=d["agent_seconds"]))
+        out.append('<section class="session">')
+        out.append('<div class="shead"><span class="who">'
+                   + esc(d["date"]) + " (" + esc(d["weekday"]) + ")</span>"
+                   '<span><span class="chip">'
+                   + f"{len(d['sessions'])} session(s)</span>"
+                   f' <span class="chip time">{esc(span)}</span>'
+                   "</span></div>")
+        for b in d["sessions"]:
+            head = f"<b>{esc(b['time'])} {esc(b['agent'])}</b>"
+            if b["first_prompt"]:
+                head += " — " + esc(b["first_prompt"])
+            out.append('<div class="row"><div class="k">Session</div>'
+                       f'<div class="v">{head}</div></div>')
+            bits = []
+            if b["project_dir"]:
+                bits.append(f"<code>{esc(b['project_dir'])}</code>")
+            if b["files_changed"]:
+                shown = b["files_changed"][:8] if client \
+                    else b["files_changed"]
+                bits.append(" ".join(f"<code>{esc(p)}</code>"
+                                     for p in shown))
+                extra = len(b["files_changed"]) - len(shown)
+                if extra > 0:
+                    bits.append(f"…and {extra} more files")
+            if b["tests_run"]:
+                mark = (' <span class="ok">✓</span>'
+                        if b["tests_failed"] == 0 and b["tests_passed"]
+                        else ' <span class="bad">✗</span>'
+                        if b["tests_failed"] else "")
+                bits.append(esc(_tests_text(b["tests_run"],
+                                            b["tests_passed"],
+                                            b["tests_failed"])) + mark)
+            if bits:
+                out.append('<div class="row"><div class="k">Detail</div>'
+                           '<div class="v">' + " · ".join(bits)
+                           + "</div></div>")
+            if b["outcome"]:
+                out.append('<div class="row"><div class="k">Outcome</div>'
+                           f'<div class="v">{esc(b["outcome"])}</div></div>')
+        out.append("</section>")
+    out.append(f'<div class="foot">{esc(digest["footnote"])}</div>')
+    out.append('<div class="sign">Generated locally from agent session '
+               "transcripts · Secrets and email addresses "
+               + ("redacted in client mode" if client
+                  else "redacted (emails kept in internal mode)")
+               + " · No external assets · Prints cleanly to PDF</div>")
+    out.append("</div></main></body></html>")
+    return "\n".join(out) + "\n"
+
+
 # ------------------------------------------------------------- client profiles
 #
 # Optional ~/.prooftab.toml with saved client/project/rate presets:
@@ -1245,6 +1633,18 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("--days", type=int, default=7)
     common(p_scan)
 
+    p_digest = sub.add_parser(
+        "digest", help="weekly digest: per-day summary over a calendar "
+                       "window (md/html/json)")
+    p_digest.add_argument("--source", choices=["codex", "claude", "gemini", "aider", "all"], default="all")
+    p_digest.add_argument("--days", type=int, default=None,
+                          help="cover today and the previous N-1 days "
+                               "(default 7)")
+    p_digest.add_argument("--week", default=None,
+                          help="cover one ISO week, e.g. 2026-W52 "
+                               "(Monday to Sunday)")
+    common(p_digest)
+
     p_list = sub.add_parser("list", help="list discovered session files")
     p_list.add_argument("--source", choices=["codex", "claude", "gemini", "aider", "all"], default="all")
     p_list.add_argument("--days", type=int, default=30)
@@ -1308,6 +1708,46 @@ def main(argv: list[str] | None = None) -> int:
         for p in files:
             when = datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
             print(f"{when}  {p}")
+        return 0
+
+    if args.cmd == "digest":
+        if args.format == "csv":
+            print("prooftab: digest supports --format md|html|json "
+                  "(csv is per-session; use scan)", file=sys.stderr)
+            return 2
+        if args.days is not None and args.week:
+            print("prooftab: use either --days or --week, not both",
+                  file=sys.stderr)
+            return 2
+        try:
+            start, end, label = digest_window(days=args.days,
+                                              week=args.week)
+        except ValueError as exc:
+            print(f"prooftab: {exc}", file=sys.stderr)
+            return 2
+        # No mtime cutoff: a past --week must still find its sessions;
+        # build_digest filters by session start date. An empty period
+        # still renders a digest (scheduled weekly file), exit 0.
+        sessions = [s for p in discover(args.source)
+                    for s in load_sessions(p)]
+        digest = build_digest(sessions, start, end, label=label,
+                              mode=args.mode, client_name=args.client,
+                              project_name=args.project, rate=args.rate,
+                              currency=args.currency,
+                              billable_hours=args.billable_hours)
+        if args.format == "json":
+            text = json.dumps(digest, ensure_ascii=False, indent=2)
+        elif args.format == "html":
+            text = render_digest_html(digest)
+        else:
+            text = render_digest_markdown(digest)
+        if args.out:
+            Path(args.out).write_text(text, encoding="utf-8")
+            print(f"Wrote {args.out} "
+                  f"({digest['totals']['sessions']} session(s), "
+                  f"{label})", file=sys.stderr)
+        else:
+            print(text)
         return 0
 
     if args.cmd == "file":

@@ -37,8 +37,13 @@ python3 prooftab.py latest --client "Acme Store" --rate 80
 # a specific session file
 python3 prooftab.py file ~/.codex/sessions/2026/12/26/rollout-*.jsonl
 
-# aggregate the last 7 days into one weekly receipt
+# aggregate the last 7 days into one receipt
 python3 prooftab.py scan --days 7 --out weekly-receipt.md
+
+# weekly digest: per-day summary for a client (last 7 days by default,
+# or one ISO week); empty periods still render, so it suits a schedule
+python3 prooftab.py digest --profile acme --out digest.html
+python3 prooftab.py digest --week 2026-W52 --client "Acme Store" --rate 80
 
 # printable HTML receipt to send a client (or print to PDF)
 python3 prooftab.py latest --client "Acme Store" --rate 80 \
@@ -83,7 +88,7 @@ discovered automatically:
 - Aider: `.aider.chat.history.md` in the current directory / repo root
   (or `$AIDER_CHAT_HISTORY_FILE`); one session per run in the file
 
-Use `--source codex|claude|gemini|aider` on `latest`/`scan`/`list` to
+Use `--source codex|claude|gemini|aider` on `latest`/`scan`/`digest`/`list` to
 narrow discovery. Cursor is not supported yet: its chats live in an
 undocumented SQLite store whose layout changes between releases, so
 there is no verifiable format to parse against (see ROADMAP).
@@ -97,7 +102,8 @@ there is no verifiable format to parse against (see ROADMAP).
 | `--project "Title"` | Report title |
 | `--rate 80 --currency USD` | Adds an indicative value line from agent wall-clock time |
 | `--billable-hours 2.5` | Confirmed billable hours; replaces the estimate |
-| `--format md\|html\|json\|csv` | Output format (`html` = printable client receipt) |
+| `--format md\|html\|json\|csv` | Output format (`html` = printable client receipt; `digest` takes md/html/json) |
+| `--days N` / `--week 2026-W52` | `digest` window: last N local days (default 7) or one ISO week |
 | `--profile acme` | Saved preset from `~/.prooftab.toml` (flags override it) |
 | `--config path.toml` | Use a different config file |
 | `--out file.md` | Write to a file instead of stdout |
