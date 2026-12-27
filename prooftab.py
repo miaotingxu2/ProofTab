@@ -600,7 +600,7 @@ def render_html(sessions: list[Session], mode: str = "client",
         '<header class="hero">',
         '<div class="top"><div class="brand">Proof<span>Tab</span></div></div>',
         f"<h1>{esc(title)}</h1>",
-        f'<div class="meta">{" &nbsp;\u00b7&nbsp; ".join(meta_bits)}</div>',
+        '<div class="meta">' + " &nbsp;\u00b7&nbsp; ".join(meta_bits) + "</div>",
         "</header>",
         '<div class="body">',
         '<div class="grid">',
@@ -636,7 +636,7 @@ def render_html(sessions: list[Session], mode: str = "client",
             if s.models:
                 bits.append(esc(", ".join(s.models)))
             out.append('<div class="row"><div class="k">Project</div>'
-                       f'<div class="v">{" \u00b7 ".join(bits)}</div></div>')
+                       '<div class="v">' + " \u00b7 ".join(bits) + "</div></div>")
         if s.prompts:
             shown = s.prompts if not client else s.prompts[:10]
             asked = "<br>".join(esc(_short(clean(p), 500 if not client else 280))
@@ -666,7 +666,7 @@ def render_html(sessions: list[Session], mode: str = "client",
                 lines.append(f"\u2026and {hidden} more commands")
             label = "Tests" if client and any(c.is_test for c in shown_cmds) else "Commands"
             out.append(f'<div class="row"><div class="k">{label}</div>'
-                       f'<div class="v">{"<br>".join(lines)}</div></div>')
+                       '<div class="v">' + "<br>".join(lines) + "</div></div>")
         if s.assistant_messages:
             out.append('<div class="row"><div class="k">Outcome</div><div class="v">'
                        + esc(clean(_short(s.assistant_messages[-1], 1200)))
