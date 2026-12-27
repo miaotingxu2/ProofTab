@@ -530,7 +530,7 @@ class GitAware(unittest.TestCase):
                          internal["git_commits"][0]["subject"])
         csv_out = receipt.render_csv([s])
         self.assertIn("git_commits,git_insertions,git_deletions", csv_out)
-        self.assertTrue(csv_out.strip().endswith(",1,3,0"))
+        self.assertIn(",1,3,0,", csv_out)  # cost columns follow (v0.8)
 
     def test_degrades_silently(self):
         from datetime import datetime
@@ -612,6 +612,197 @@ class GitAware(unittest.TestCase):
         # explicit --git overrides the profile opt-out
         self.assertIn("Commits in this window",
                       run("--profile", "nogit", "--git"))
+
+
+PRICES_TEXT = """
+[prices]
+currency = "USD"
+
+[prices.models."claude-*"]
+input = 1
+output = 2
+cache_read = 0.1
+
+[prices.models."claude-sonnet-5"]
+input = 10
+output = 20
+cache_read = 1
+
+[prices.models."gpt-6.3-*"]
+input = 5
+output = 15
+cache_read = 0.5
+"""
+
+
+class CostEstimation(unittest.TestCase):
+    def _prices(self, text=PRICES_TEXT):
+        return receipt.validate_prices(
+            receipt._parse_toml_fallback(text))
+
+    def _sessions(self):
+        return [receipt.load_session(FIXTURES / "codex-session.jsonl"),
+                receipt.load_session(FIXTURES / "claude-session.jsonl")]
+
+    def test_usage_by_model_buckets(self):
+        codex, claude = self._sessions()
+        # Codex cached tokens are a subset of input: 12000-8000 billable
+        self.assertEqual(dict(codex.usage_by_model["gpt-6.3-astra"]),
+                         {"input": 4000, "cache_read": 8000,
+                          "output": 3000})
+        # Claude counters are additive, deduped by message id
+        self.assertEqual(dict(claude.usage_by_model["claude-sonnet-5"]),
+                         {"input": 12000, "output": 2300,
+                          "cache_read": 9000})
+        gemini = receipt.load_session(FIXTURES / "gemini-session.jsonl")
+        self.assertEqual(dict(gemini.usage_by_model["gemini-2.5-pro"]),
+                         {"input": 1500, "cache_read": 500,
+                          "output": 300, "other": 100})
+        aider = receipt.load_sessions(
+            FIXTURES / ".aider.chat.history.md")[0]
+        self.assertEqual(
+            dict(aider.usage_by_model[
+                "openrouter/anthropic/claude-sonnet-4"]),
+            {"input": 3400, "output": 412})
+
+    def test_exact_beats_longest_prefix(self):
+        prices = self._prices(PRICES_TEXT + """
+[prices.models."claude-sonnet-*"]
+input = 3
+output = 4
+cache_read = 0.3
+""")
+        cost = receipt.estimate_cost(
+            {"claude-sonnet-5": {"input": 1000000},
+             "claude-sonnet-9": {"input": 1000000},
+             "claude-haiku-9": {"input": 1000000}}, prices)
+        by_model = {e["model"]: e for e in cost["models"]}
+        self.assertEqual(by_model["claude-sonnet-5"]["matched_pattern"],
+                         "claude-sonnet-5")  # exact wins
+        self.assertEqual(by_model["claude-sonnet-5"]["cost"], 10.0)
+        self.assertEqual(by_model["claude-sonnet-9"]["matched_pattern"],
+                         "claude-sonnet-*")  # longest prefix wins
+        self.assertEqual(by_model["claude-sonnet-9"]["cost"], 3.0)
+        self.assertEqual(by_model["claude-haiku-9"]["matched_pattern"],
+                         "claude-*")
+        self.assertTrue(cost["complete"])
+        self.assertEqual(cost["total"], 14.0)
+
+    def test_no_price_table_degrades_honestly(self):
+        sessions = self._sessions()
+        md = receipt.render_markdown(sessions)
+        self.assertIn("Model cost: **not estimated**", md)
+        self.assertNotIn("Estimated model cost", md)
+        html_out = receipt.render_html(sessions)
+        self.assertIn("Not estimated", html_out)
+        data = receipt.session_to_dict(sessions[0])
+        self.assertFalse(data["cost"]["configured"])
+        self.assertIsNone(data["cost"]["total"])
+        csv_out = receipt.render_csv(sessions)
+        self.assertIn("estimated_cost", csv_out)
+        self.assertIn("gpt-6.3-astra", csv_out.splitlines()[1])
+
+    def test_unpriced_model_and_bucket_partial(self):
+        prices = self._prices("""
+[prices.models."claude-*"]
+input = 1
+output = 2
+""")  # cache_read deliberately unpriced
+        sessions = self._sessions()
+        cost = receipt.estimate_cost(
+            receipt._merge_usage_by_model(sessions), prices)
+        self.assertFalse(cost["complete"])
+        self.assertEqual(cost["unpriced_models"], ["gpt-6.3-astra"])
+        claude = [e for e in cost["models"]
+                  if e["model"] == "claude-sonnet-5"][0]
+        self.assertEqual(claude["unpriced_tokens"], {"cache_read": 9000})
+        md = receipt.render_markdown(sessions, prices=prices)
+        self.assertIn("partial", md)
+        self.assertIn("not priced (no matching [prices] entry)", md)
+        self.assertIn("unpriced: cache_read 9,000", md)
+        self.assertIn("user-supplied price table", md)
+
+    def test_invalid_price_config(self):
+        for bad in ('[prices.models."m"]\ninput = -1\noutput = 2\n',
+                    '[prices.models."m"]\ninput = 1\n',  # output missing
+                    '[prices.models."m"]\ninput = 1\noutput = 2\n'
+                    'bogus = 3\n',
+                    '[prices.models."m"]\ninput = "x"\noutput = 2\n',
+                    '[prices]\ncurrency = 5\n'
+                    '[prices.models."m"]\ninput = 1\noutput = 2\n',
+                    '[prices]\nfoo = 1\n'
+                    '[prices.models."m"]\ninput = 1\noutput = 2\n',
+                    '[prices.models."a*b*"]\ninput = 1\noutput = 2\n',
+                    '[prices]\ncurrency = "USD"\n'):  # no models
+            cfg = receipt._parse_toml_fallback(bad)
+            with self.assertRaises(receipt.ConfigError, msg=bad):
+                receipt.validate_prices(cfg)
+        with self.assertRaises(receipt.ConfigError):
+            receipt.resolve_settings({"price": {}}, None)
+
+    def test_fallback_parser_prices(self):
+        # 3.10 mini-parser: quoted dotted/star patterns stay whole
+        parsed = receipt._parse_toml_fallback(PRICES_TEXT)
+        self.assertIn("claude-*", parsed["prices"]["models"])
+        self.assertIn("gpt-6.3-*", parsed["prices"]["models"])
+        prices = receipt.validate_prices(parsed)
+        self.assertEqual(prices["currency"], "USD")
+        self.assertEqual(
+            prices["models"]["claude-sonnet-5"]["cache_read"], 1.0)
+
+    def test_formats_and_digest_aggregate(self):
+        prices = self._prices()
+        sessions = self._sessions()
+        # claude exact: .12+.046+.009=.175; codex prefix:
+        # .02+.045+.004=.069; total .244
+        md = receipt.render_markdown(sessions, prices=prices)
+        self.assertIn("Estimated model cost: **$0.244**", md)
+        self.assertIn("matched `gpt-6.3-*`", md)
+        html_out = receipt.render_html(sessions, prices=prices)
+        self.assertIn("Model cost (estimate)", html_out)
+        self.assertIn("$0.244", html_out)
+        self.assertIn("user-supplied price table", html_out)
+        csv_out = receipt.render_csv(sessions, prices)
+        self.assertIn("0.069,USD,true,", csv_out)
+        self.assertIn("0.175,USD,true,", csv_out)
+        from datetime import date
+        digest = receipt.build_digest(
+            sessions, date(2026, 12, 21), date(2026, 12, 28),
+            label="test", git=False, prices=prices)
+        self.assertEqual(digest["totals"]["cost"]["total"], 0.244)
+        self.assertTrue(digest["totals"]["cost"]["complete"])
+        dmd = receipt.render_digest_markdown(digest)
+        self.assertIn("Estimated model cost: **$0.244**", dmd)
+        dhtml = receipt.render_digest_html(digest)
+        self.assertIn("$0.244", dhtml)
+
+    def test_cli_prices_and_bad_config_exit_2(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "cfg.toml"
+            cfg.write_text(PRICES_TEXT, encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = receipt.main(
+                    ["file", str(FIXTURES / "claude-session.jsonl"),
+                     "--config", str(cfg), "--format", "json"])
+            self.assertEqual(code, 0)
+            data = json.loads(out.getvalue())
+            self.assertEqual(data[0]["cost"]["total"], 0.175)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = receipt.main(["profiles", "--config", str(cfg)])
+            self.assertEqual(code, 0)
+            self.assertIn("prices: 3 model pattern(s)", out.getvalue())
+            cfg.write_text('[prices.models."m"]\ninput = -1\n'
+                           "output = 2\n", encoding="utf-8")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = receipt.main(
+                    ["file", str(FIXTURES / "claude-session.jsonl"),
+                     "--config", str(cfg)])
+            self.assertEqual(code, 2)
+            self.assertIn("non-negative", err.getvalue())
+            self.assertNotIn("Traceback", err.getvalue())
 
 
 class Version(unittest.TestCase):

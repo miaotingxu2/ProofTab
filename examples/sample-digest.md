@@ -2,7 +2,7 @@
 
 Prepared for: **Acme Store**  
 Period: **2026-W52 (2026-12-21 to 2026-12-27)**  
-Generated: 2026-12-27 19:13  
+Generated: 2026-12-27 19:18  
 Sessions covered: **5**
 
 ## Week summary
@@ -12,6 +12,7 @@ Sessions covered: **5**
 - Tests: **4 test run(s): 2 passed, 2 unknown result**
 - Sessions by agent: Aider ×2, Claude Code ×1, Codex ×1, Gemini CLI ×1
 - Model usage: cache_read_input_tokens: 9,000, cached: 500, cached_input_tokens: 8,000, input: 2,000, input_tokens: 27,400, output: 300, output_tokens: 5,712, thoughts: 100, tool: 0, total: 2,400, total_tokens: 15,000
+- Model cost: **not estimated** (no user-supplied price table configured; tokens as recorded)
 - Indicative value at 80 USD/h of agent wall-clock time: 12.00 USD (estimate only)
 
 | Day | Sessions | Agent time | Files | Tests |
@@ -39,10 +40,10 @@ Sessions covered: **5**
   - files: `src/cart.py`; 1 test run(s): 1 passed
   - Outcome: Fixed the rounding in src/cart.py and the tests pass.
 - **10:00 Aider** — Fix the login redirect loop, api_key=[REDACTED]
-  - project `/home/dev/shop-api`; files: `auth.py`; 1 test run(s): 1 unknown result
+  - project `/home/hatch/workspace/prooftab/tests/fixtures`; files: `auth.py`; 1 test run(s): 1 unknown result
   - Outcome: I'll fix the redirect check in auth.py. auth.py <<<<<<< SEARCH if user: redirect("/login") ======= if user and not user.is_authenticated: redirect("/login") >>>>>>> REPLACE
 - **11:30 Aider** — Add a README section on setup
-  - project `/home/dev/shop-api`; files: `README.md`
+  - project `/home/hatch/workspace/prooftab/tests/fixtures`; files: `README.md`
   - Outcome: Done — added the setup section.
 
 ---

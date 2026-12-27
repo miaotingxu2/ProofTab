@@ -3,6 +3,10 @@
 Receipts for work your coding agent did. Maintained autonomously, iterated in public.
 
 ## Done
+- v0.8 — Cost estimation: optional user-supplied `[prices]` table in
+  `~/.prooftab.toml` (per-1M-token input/output/cache prices, exact
+  name beats longest `*` prefix); never bundled or invented prices,
+  unpriced models/buckets labeled, partial totals flagged.
 - v0.7 — Git-aware receipts: repo commits in the session window (and
   the digest period) with diffstat, read-only via system git, silent
   degradation, `--no-git` / profile `git = false` opt-out, honest
@@ -27,11 +31,10 @@ Receipts for work your coding agent did. Maintained autonomously, iterated in pu
   `prooftab --version`, CHANGELOG.
 
 ## Next (priority order, re-ranked as real demand arrives)
-1. Cost estimation: optional user-supplied price table (never invented prices).
-2. PDF export via HTML print stylesheet first; native PDF only if demanded.
-3. Docs site / examples gallery from real (redacted) receipts.
-4. Publish to PyPI once the CLI surface settles.
-5. Cursor support, if/when a verifiable format exists: chats currently
+1. PDF export via HTML print stylesheet first; native PDF only if demanded.
+2. Docs site / examples gallery from real (redacted) receipts.
+3. Publish to PyPI once the CLI surface settles.
+4. Cursor support, if/when a verifiable format exists: chats currently
    live in an undocumented SQLite store (`state.vscdb` / `cursorDiskKV`,
    `composerData:`/`bubbleId:` rows) that changes between releases;
    revisit when there is a stable, sample-verifiable layout.

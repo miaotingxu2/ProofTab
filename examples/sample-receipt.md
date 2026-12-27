@@ -1,7 +1,7 @@
 # Shop fixes — work receipt
 
 Prepared for: **Acme Store**  
-Generated: 2026-12-27 19:13  
+Generated: 2026-12-27 19:18  
 Sessions covered: **2**
 
 ## Summary
@@ -10,6 +10,7 @@ Sessions covered: **2**
 - Files changed: **3**
 - Test runs: **2** (1 passed, 0 failed)
 - Model usage: cache_read_input_tokens: 9,000, cached_input_tokens: 8,000, input_tokens: 24,000, output_tokens: 5,300, total_tokens: 15,000
+- Model cost: **not estimated** (no user-supplied price table configured; tokens as recorded)
 - Indicative value at 80 USD/h of agent wall-clock time: **9.33 USD** (estimate only — confirm billable hours before invoicing)
 
 ## Session 1 — Codex · 2026-12-26 18:00 → 2026-12-26 18:04 (4m 0s)

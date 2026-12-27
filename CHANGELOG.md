@@ -4,6 +4,29 @@ All notable changes to ProofTab are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.0] - 2026-12-27
+
+### Added
+- Cost estimation from a user-supplied price table — ProofTab still
+  bundles no model prices and never guesses one. Add `[prices]` to
+  `~/.prooftab.toml` with per-1M-token `input`/`output` prices (plus
+  optional `cache_read`/`cache_write`/`other`) per model pattern
+  (`[prices.models."claude-*"]`; exact name beats the longest `*`
+  prefix) and a `currency`. Receipts, `scan`, and `digest` then show
+  per-model tokens and estimated cost with the total, labeled as an
+  estimate from the user-supplied table, in Markdown/HTML/JSON/CSV.
+  With no table, cost is explicitly "not estimated" and tokens are
+  reported as recorded; a model with no matching entry, or a token
+  bucket the entry does not price, is listed as unpriced and the
+  total is labeled a partial estimate. Token buckets are normalized
+  per vendor semantics (Codex/Gemini cached tokens are a subset of
+  input and are not double-charged; Claude cache counters are
+  additive; Aider cache hit/write amounts are now parsed). Invalid
+  prices, unknown keys/sections, and bad patterns fail with a clear
+  message and exit 2, never a traceback; the Python 3.10 fallback
+  TOML parser now reads quoted dotted/star section names. 50 unit
+  tests (8 new).
+
 ## [0.7.0] - 2026-12-27
 
 ### Added

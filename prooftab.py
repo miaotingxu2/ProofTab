@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 __version__ = VERSION
 
 # ---------------------------------------------------------------- redaction
@@ -89,6 +89,9 @@ class Session:
     files_read: Counter = field(default_factory=Counter)
     tools: Counter = field(default_factory=Counter)
     usage: Counter = field(default_factory=Counter)   # token counters
+    # normalized per-model buckets for cost estimation:
+    # {model: Counter(input/output/cache_read/cache_write/other)}
+    usage_by_model: dict = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
     git_commits: list[dict] = field(default_factory=list)
 
@@ -146,9 +149,75 @@ def _note_patch(session: Session, patch: str) -> None:
         session.files_changed[m.group(1).strip()] += 1
 
 
+# ------------------------------------------------------- usage by model
+#
+# Cost estimation needs tokens attributed to a model, normalized into
+# buckets: input / output / cache_read / cache_write / other. The raw
+# `usage` counter stays exactly as recorded; only these buckets feed
+# pricing. Cache semantics differ by vendor and matter for honesty:
+# Codex/OpenAI and Gemini report cached tokens as a SUBSET of input
+# (their totals are input+output), so billable input is input-cached.
+# Claude Code reports input, cache_read and cache_creation as separate
+# additive counters. Reasoning tokens are a subset of Codex output
+# (ignored here); Gemini "thoughts" are additive, so they land in
+# "other" and stay unpriced unless the user prices that bucket.
+
+_USAGE_BUCKETS = ("input", "output", "cache_read", "cache_write", "other")
+
+
+def _add_usage(session: Session, model: str, buckets: dict) -> None:
+    clean = {k: int(v) for k, v in buckets.items()
+             if k in _USAGE_BUCKETS and isinstance(v, (int, float)) and v > 0}
+    if not clean:
+        return
+    counter = session.usage_by_model.setdefault(model or "", Counter())
+    counter.update(clean)
+
+
+def _buckets_codex(raw: dict) -> dict:
+    cached = int(raw.get("cached_input_tokens") or 0)
+    return {"input": max(0, int(raw.get("input_tokens") or 0) - cached),
+            "cache_read": cached,
+            "output": int(raw.get("output_tokens") or 0)}
+
+
+def _buckets_claude(raw: dict) -> dict:
+    known = {"input_tokens": "input", "output_tokens": "output",
+             "cache_read_input_tokens": "cache_read",
+             "cache_creation_input_tokens": "cache_write"}
+    out: Counter = Counter()
+    for key, value in raw.items():
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            continue
+        out[known.get(key, "other")] += int(value)
+    return dict(out)
+
+
+def _buckets_gemini(raw: dict) -> dict:
+    cached = int(raw.get("cached") or 0)
+    return {"input": max(0, int(raw.get("input") or 0) - cached),
+            "cache_read": cached,
+            "output": int(raw.get("output") or 0),
+            "other": int(raw.get("thoughts") or 0)
+            + int(raw.get("tool") or 0)}
+
+
 # ------------------------------------------------------------------ parsers
 
 def _parse_codex(session: Session, rows: list[dict]) -> None:
+    current_model = ""
+    # token_count rows are cumulative snapshots; attribute each delta
+    # to the model current at that row. turn.completed usage is the
+    # fallback for transcripts without snapshots (using both would
+    # double-count).
+    snapshot_prev: dict = {}
+    snapshot_by_model: dict = {}
+    turn_by_model: dict = {}
+
+    def _accumulate(store: dict, model: str, buckets: dict) -> None:
+        counter = store.setdefault(model or "", Counter())
+        counter.update({k: v for k, v in buckets.items() if v > 0})
+
     for row in rows:
         ts = parse_ts(row.get("timestamp"))
         session.touch_time(ts)
@@ -161,6 +230,7 @@ def _parse_codex(session: Session, rows: list[dict]) -> None:
         elif rtype == "turn_context":
             if payload.get("model"):
                 session.models[payload["model"]] += 1
+                current_model = str(payload["model"])
             session.cwd = payload.get("cwd") or session.cwd
         elif rtype == "event_msg":
             ptype = payload.get("type", "")
@@ -175,6 +245,12 @@ def _parse_codex(session: Session, rows: list[dict]) -> None:
                 for k, v in total.items():
                     if isinstance(v, (int, float)):
                         session.usage[k] = max(session.usage[k], int(v))
+                buckets = _buckets_codex(total)
+                delta = {k: max(0, v - snapshot_prev.get(k, 0))
+                         for k, v in buckets.items()}
+                snapshot_prev = {k: max(v, snapshot_prev.get(k, 0))
+                                 for k, v in buckets.items()}
+                _accumulate(snapshot_by_model, current_model, delta)
             elif ptype in ("error", "turn_failed") or payload.get("error"):
                 session.errors.append(str(payload.get("error") or payload.get("message") or ptype))
         elif rtype == "response_item":
@@ -233,6 +309,10 @@ def _parse_codex(session: Session, rows: list[dict]) -> None:
             for k, v in usage.items():
                 if isinstance(v, (int, float)):
                     session.usage[k] += int(v)
+            _accumulate(turn_by_model, current_model,
+                        _buckets_codex(usage))
+    for model, counter in (snapshot_by_model or turn_by_model).items():
+        _add_usage(session, model, dict(counter))
 
 
 def _parse_claude(session: Session, rows: list[dict]) -> None:
@@ -266,6 +346,10 @@ def _parse_claude(session: Session, rows: list[dict]) -> None:
                 for k, v in usage.items():
                     if isinstance(v, (int, float)):
                         session.usage[k] += int(v)
+                _add_usage(session,
+                           str(model) if model and model != "<synthetic>"
+                           else "",
+                           _buckets_claude(usage))
             content = message.get("content")
             if isinstance(content, list):
                 for block in content:
@@ -411,6 +495,8 @@ def _parse_gemini(session: Session, meta: dict, messages: list[dict],
                 for k, v in tokens.items():
                     if isinstance(v, (int, float)):
                         session.usage[k] += int(v)
+                _add_usage(session, str(msg.get("model") or ""),
+                           _buckets_gemini(tokens))
             text = _gemini_text(msg.get("content"))
             if text:
                 session.assistant_messages.append(text)
@@ -443,8 +529,9 @@ _AIDER_HEADER = re.compile(
     r"^# aider chat started at (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s*$")
 _AIDER_MODEL = re.compile(r"^(?:Main model|Model): (.+?) with .*edit format")
 _AIDER_TOKENS = re.compile(
-    r"^Tokens: ([\d.]+k?) sent(?:, [\d.]+k? cache (?:hit|write))*, "
+    r"^Tokens: ([\d.]+k?) sent((?:, [\d.]+k? cache (?:hit|write))*), "
     r"([\d.]+k?) received")
+_AIDER_CACHE = re.compile(r"([\d.]+k?) cache (hit|write)")
 _AIDER_APPLIED = re.compile(r"^Applied edit to (.+?)\s*$")
 _AIDER_CREATED = re.compile(r"^Creating empty file (.+?)\s*$")
 _AIDER_COMMIT = re.compile(r"^Commit [0-9a-f]+ (.+?)\s*$")
@@ -472,6 +559,7 @@ def _parse_aider(path: Path, text: str) -> list[Session]:
     """
     sessions: list[Session] = []
     current: Session | None = None
+    current_model = ""
     prompt_lines: list[str] = []
     reply_lines: list[str] = []
 
@@ -497,6 +585,7 @@ def _parse_aider(path: Path, text: str) -> list[Session]:
         if header:
             flush_prompt()
             flush_reply()
+            current_model = ""
             current = Session(source="aider", path=str(path),
                               cwd=str(path.resolve().parent),
                               session_id=header.group(1))
@@ -522,10 +611,28 @@ def _parse_aider(path: Path, text: str) -> list[Session]:
             applied = _AIDER_APPLIED.match(note) or _AIDER_CREATED.match(note)
             commit = _AIDER_COMMIT.match(note)
             if model:
-                current.models[model.group(1).strip()] += 1
+                current_model = model.group(1).strip()
+                current.models[current_model] += 1
             elif tokens:
-                current.usage["input_tokens"] += _aider_count(tokens.group(1))
-                current.usage["output_tokens"] += _aider_count(tokens.group(2))
+                sent = _aider_count(tokens.group(1))
+                received = _aider_count(tokens.group(3))
+                cache = {"hit": 0, "write": 0}
+                for amount, kind in _AIDER_CACHE.findall(tokens.group(2)):
+                    cache[kind] += _aider_count(amount)
+                current.usage["input_tokens"] += sent
+                current.usage["output_tokens"] += received
+                if cache["hit"]:
+                    current.usage["cache_read_input_tokens"] += cache["hit"]
+                if cache["write"]:
+                    current.usage["cache_creation_input_tokens"] += \
+                        cache["write"]
+                # "sent" includes the cached part (litellm prompt
+                # tokens), so billable input excludes hit/write.
+                _add_usage(current, current_model, {
+                    "input": max(0, sent - cache["hit"] - cache["write"]),
+                    "cache_read": cache["hit"],
+                    "cache_write": cache["write"],
+                    "output": received})
             elif applied:
                 current.files_changed[applied.group(1).strip()] += 1
             elif commit:
@@ -827,7 +934,243 @@ def _short(text: str, limit: int = 280) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def session_to_dict(s: Session, mode: str = "client") -> dict:
+# -------------------------------------------------------- cost estimation
+#
+# Prices come ONLY from the user's own [prices] table in
+# ~/.prooftab.toml — ProofTab bundles no model prices and never
+# guesses one. A model with no matching entry, or a token bucket the
+# entry does not price, is reported as unpriced and the total is
+# labeled a partial estimate.
+
+_COST_NOTE = ("Estimate from the user-supplied price table in "
+              "~/.prooftab.toml ([prices]); not a bill. ProofTab "
+              "bundles no model prices.")
+_NO_PRICE_NOTE = ("No user-supplied price table configured, so model "
+                  "cost is not estimated; token counts above are as "
+                  "recorded. Add a [prices] table to ~/.prooftab.toml "
+                  "to enable estimates.")
+
+
+def validate_prices(config: dict) -> dict | None:
+    """Validated [prices] table, or None when not configured.
+
+    Shape: {"currency": "USD", "models": {pattern: {bucket: price}}}
+    with prices per 1M tokens. A pattern is an exact model name or a
+    trailing-* prefix ("claude-*"); exact beats the longest prefix.
+    """
+    raw = config.get("prices")
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ConfigError("[prices] must be a table with currency and "
+                          "[prices.models.\"<model>\"] sections")
+    for key in raw:
+        if key not in ("currency", "models"):
+            raise ConfigError(f"[prices] unknown setting {key!r}; "
+                              "allowed: currency, models")
+    currency = raw.get("currency", "USD")
+    if not isinstance(currency, str) or not currency.strip():
+        raise ConfigError("[prices] currency must be a non-empty string")
+    models_raw = raw.get("models")
+    if not isinstance(models_raw, dict) or not models_raw:
+        raise ConfigError('[prices] needs at least one '
+                          '[prices.models."<model>"] section')
+    models = {}
+    for pattern, values in models_raw.items():
+        where = f'[prices.models."{pattern}"]'
+        if not isinstance(pattern, str) or not pattern.strip():
+            raise ConfigError("[prices.models] model pattern must be "
+                              "a non-empty string")
+        pattern = pattern.strip()
+        if "*" in pattern[:-1] or pattern.count("*") > 1:
+            raise ConfigError(f"{where} pattern may only use a single "
+                              "trailing * for prefix matching, e.g. "
+                              '"claude-*"')
+        if not isinstance(values, dict):
+            raise ConfigError(f"{where} must be a table of per-1M-token "
+                              "prices")
+        for key in values:
+            if key not in _USAGE_BUCKETS:
+                raise ConfigError(f"{where} unknown price {key!r}; "
+                                  "allowed: " + ", ".join(_USAGE_BUCKETS))
+        for required in ("input", "output"):
+            if required not in values:
+                raise ConfigError(f"{where} must set both input and "
+                                  "output prices (per 1M tokens; 0 is "
+                                  "allowed)")
+        prices = {}
+        for key, value in values.items():
+            if isinstance(value, bool) \
+                    or not isinstance(value, (int, float)) \
+                    or value != value or value in (float("inf"),
+                                                   float("-inf")) \
+                    or value < 0:
+                raise ConfigError(f"{where} {key} must be a "
+                                  "non-negative number (price per 1M "
+                                  "tokens)")
+            prices[key] = float(value)
+        models[pattern] = prices
+    return {"currency": currency.strip().upper(), "models": models}
+
+
+def _match_price(model: str, models: dict):
+    """(pattern, prices) — exact match beats longest *-prefix."""
+    if model in models:
+        return model, models[model]
+    best = None
+    for pattern in sorted(models):
+        if pattern.endswith("*") \
+                and model.startswith(pattern[:-1]):
+            if best is None or len(pattern) > len(best):
+                best = pattern
+    if best is not None:
+        return best, models[best]
+    return None, None
+
+
+def estimate_cost(usage_by_model: dict, prices: dict | None) -> dict:
+    """Per-model token/cost breakdown; never invents a price."""
+    entries = []
+    total = 0.0
+    complete = bool(usage_by_model)
+    for model in sorted(usage_by_model):
+        tokens = {k: int(v) for k, v in
+                  sorted(usage_by_model[model].items()) if v}
+        if not tokens:
+            continue
+        pattern, table = (None, None) if prices is None else \
+            _match_price(model, prices["models"])
+        if table is None:
+            entries.append({"model": model, "tokens": tokens,
+                            "matched_pattern": None,
+                            "prices_per_million": None, "cost": None,
+                            "unpriced_tokens": tokens})
+            complete = False
+            continue
+        cost = 0.0
+        unpriced = {}
+        for bucket, count in tokens.items():
+            if bucket in table:
+                cost += count / 1_000_000 * table[bucket]
+            else:
+                unpriced[bucket] = count
+        if unpriced:
+            complete = False
+        total += cost
+        entries.append({"model": model, "tokens": tokens,
+                        "matched_pattern": pattern,
+                        "prices_per_million": dict(sorted(table.items())),
+                        "cost": round(cost, 6),
+                        "unpriced_tokens": unpriced})
+    if not entries:
+        complete = False
+    return {
+        "configured": prices is not None,
+        "currency": prices["currency"] if prices else None,
+        "total": round(total, 6) if prices and entries else None,
+        "complete": complete and prices is not None,
+        "models": entries,
+        "unpriced_models": [e["model"] for e in entries
+                            if e["cost"] is None],
+        "note": _COST_NOTE if prices else _NO_PRICE_NOTE,
+    }
+
+
+def _merge_usage_by_model(sessions: list[Session]) -> dict:
+    merged: dict = {}
+    for s in sessions:
+        for model, counter in s.usage_by_model.items():
+            merged.setdefault(model, Counter()).update(counter)
+    return merged
+
+
+def _fmt_cost(amount: float, currency: str) -> str:
+    text = f"{amount:,.4f}".rstrip("0")
+    if text.endswith("."):
+        text += "00"
+    elif len(text.rsplit(".", 1)[1]) == 1:
+        text += "0"
+    symbol = _CURRENCY_SYMBOL.get(currency.upper())
+    return f"{symbol}{text}" if symbol else f"{text} {currency}"
+
+
+def _tokens_text(tokens: dict) -> str:
+    return ", ".join(f"{k} {v:,}" for k, v in tokens.items())
+
+
+def _cost_lines(cost: dict) -> list[str]:
+    """Markdown summary lines for a cost estimate (may be empty)."""
+    if not cost["models"]:
+        return []
+    if not cost["configured"]:
+        return ["- Model cost: **not estimated** (no user-supplied "
+                "price table configured; tokens as recorded)"]
+    total = _fmt_cost(cost["total"], cost["currency"])
+    label = "Estimated model cost" if cost["complete"] \
+        else "Estimated model cost (partial — some usage unpriced)"
+    lines = [f"- {label}: **{total}** (estimate from user-supplied "
+             "price table; not a bill)"]
+    for e in cost["models"]:
+        name = e["model"] or "(unknown model)"
+        if e["cost"] is None:
+            lines.append(f"  - `{name}`: {_tokens_text(e['tokens'])} "
+                         "— not priced (no matching [prices] entry)")
+        else:
+            line = (f"  - `{name}`: {_tokens_text(e['tokens'])} → "
+                    f"{_fmt_cost(e['cost'], cost['currency'])}")
+            if e["matched_pattern"] != e["model"]:
+                line += f" (matched `{e['matched_pattern']}`)"
+            if e["unpriced_tokens"]:
+                line += ("; unpriced: "
+                         + _tokens_text(e["unpriced_tokens"]))
+            lines.append(line)
+    return lines
+
+
+def _cost_section_html(cost: dict) -> list[str]:
+    """HTML 'Model cost (estimate)' section; empty when no usage."""
+    if not cost["models"]:
+        return []
+    esc = lambda t: html.escape(str(t), quote=True)  # noqa: E731
+    out = ["<h2>Model cost (estimate)</h2>",
+           '<section class="session">']
+    if not cost["configured"]:
+        out.append('<div class="row"><div class="k">Cost</div>'
+                   '<div class="v">Not estimated — no user-supplied '
+                   "price table configured; token counts as "
+                   "recorded.</div></div>")
+    else:
+        for e in cost["models"]:
+            name = e["model"] or "(unknown model)"
+            if e["cost"] is None:
+                detail = (esc(_tokens_text(e["tokens"]))
+                          + " — not priced (no matching [prices] "
+                          "entry)")
+            else:
+                detail = (esc(_tokens_text(e["tokens"])) + " → <b>"
+                          + esc(_fmt_cost(e["cost"], cost["currency"]))
+                          + "</b>")
+                if e["matched_pattern"] != e["model"]:
+                    detail += (" (matched <code>"
+                               + esc(e["matched_pattern"]) + "</code>)")
+                if e["unpriced_tokens"]:
+                    detail += ("; unpriced: "
+                               + esc(_tokens_text(e["unpriced_tokens"])))
+            out.append('<div class="row"><div class="k">Model</div>'
+                       f'<div class="v"><code>{esc(name)}</code> '
+                       f"{detail}</div></div>")
+        total_label = "Total (estimate)" if cost["complete"] \
+            else "Total (partial estimate)"
+        out.append('<div class="row"><div class="k">Total</div>'
+                   f'<div class="v">{esc(total_label)}: <b>'
+                   + esc(_fmt_cost(cost["total"], cost["currency"]))
+                   + "</b></div></div>")
+    out.append("</section>")
+    return out
+
+
+def session_to_dict(s: Session, mode: str = "client",
+                    prices: dict | None = None) -> dict:
     client = mode == "client"
     clean = (lambda t: redact(t, emails=client))
     return {
@@ -844,6 +1187,9 @@ def session_to_dict(s: Session, mode: str = "client") -> dict:
                       "is_test": c.is_test} for c in s.commands],
         "tools": dict(s.tools),
         "usage": dict(s.usage),
+        "usage_by_model": {m: dict(sorted(c.items()))
+                           for m, c in sorted(s.usage_by_model.items())},
+        "cost": estimate_cost(s.usage_by_model, prices),
         "errors": [clean(e) for e in s.errors],
         "git_commits": [_commit_to_dict(c, mode) for c in s.git_commits],
         "final_message": clean(s.assistant_messages[-1]) if s.assistant_messages else "",
@@ -853,7 +1199,8 @@ def session_to_dict(s: Session, mode: str = "client") -> dict:
 def render_markdown(sessions: list[Session], mode: str = "client",
                     client_name: str = "", project_name: str = "",
                     rate: float | None = None, currency: str = "USD",
-                    billable_hours: float | None = None) -> str:
+                    billable_hours: float | None = None,
+                    prices: dict | None = None) -> str:
     client = mode == "client"
     clean = (lambda t: redact(t, emails=client))
     out: list[str] = []
@@ -887,6 +1234,8 @@ def render_markdown(sessions: list[Session], mode: str = "client",
     if total_usage:
         bits = ", ".join(f"{k}: {v:,}" for k, v in sorted(total_usage.items()))
         out.append(f"- Model usage: {bits}")
+    out.extend(_cost_lines(estimate_cost(
+        _merge_usage_by_model(sessions), prices)))
     all_commits = _unique_commits(sessions)
     if all_commits:
         ins = sum(c["insertions"] for c in all_commits)
@@ -1016,7 +1365,8 @@ def _fmt_money(amount: float, currency: str) -> str:
 def render_html(sessions: list[Session], mode: str = "client",
                 client_name: str = "", project_name: str = "",
                 rate: float | None = None, currency: str = "USD",
-                billable_hours: float | None = None) -> str:
+                billable_hours: float | None = None,
+                prices: dict | None = None) -> str:
     """Printable, self-contained HTML receipt (no external assets)."""
     client = mode == "client"
     clean = (lambda t: redact(t, emails=client))
@@ -1036,12 +1386,17 @@ def render_html(sessions: list[Session], mode: str = "client",
     passed = [c for c in tests if c.exit_code == 0]
     failed = [c for c in tests if c.exit_code not in (0, None)]
 
+    cost = estimate_cost(_merge_usage_by_model(sessions), prices)
     if billable_hours is not None and rate:
         value, value_label = _fmt_money(billable_hours * rate, currency), \
             f"Billable {billable_hours:g} h \u00d7 {rate:g} {currency}/h"
     elif rate and total_seconds:
         value = _fmt_money(total_seconds / 3600 * rate, currency)
         value_label = f"Indicative value at {rate:g} {currency}/h*"
+    elif cost["configured"] and cost["total"] is not None:
+        value = _fmt_cost(cost["total"], cost["currency"])
+        value_label = ("Estimated model cost*" if cost["complete"]
+                       else "Estimated model cost (partial)*")
     elif total_usage:
         value = f"{sum(total_usage.values()):,}"
         value_label = "Model usage (tokens, as recorded)"
@@ -1075,8 +1430,9 @@ def render_html(sessions: list[Session], mode: str = "client",
            if tests else "") + "</small></div>",
         f'<div class="stat accent"><b>{esc(value)}</b><small>{esc(value_label)}</small></div>',
         "</div>",
-        "<h2>Sessions</h2>",
     ]
+    out.extend(_cost_section_html(cost))
+    out.append("<h2>Sessions</h2>")
 
     source_label = {"codex": "Codex", "claude": "Claude Code",
                     "gemini": "Gemini CLI", "aider": "Aider"}
@@ -1157,6 +1513,8 @@ def render_html(sessions: list[Session], mode: str = "client",
     if rate and billable_hours is None:
         out.append('<div class="foot">* Estimate only \u2014 confirm billable hours '
                    "before invoicing. Agent wall-clock time is not billable time.</div>")
+    if cost["configured"] and cost["models"]:
+        out.append(f'<div class="foot">* {esc(_COST_NOTE)}</div>')
     if _unique_commits(sessions):
         out.append(f'<div class="foot">{esc(_GIT_NOTE)}</div>')
     out.append('<div class="sign">Generated locally from agent session transcripts'
@@ -1167,14 +1525,18 @@ def render_html(sessions: list[Session], mode: str = "client",
     return "\n".join(out) + "\n"
 
 
-def render_csv(sessions: list[Session]) -> str:
+def render_csv(sessions: list[Session],
+               prices: dict | None = None) -> str:
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["source", "session_id", "started", "ended", "duration_min",
                 "project_dir", "models", "prompts", "files_changed",
                 "commands", "test_runs", "input_tokens", "output_tokens",
-                "git_commits", "git_insertions", "git_deletions"])
+                "git_commits", "git_insertions", "git_deletions",
+                "estimated_cost", "cost_currency", "cost_complete",
+                "unpriced_models"])
     for s in sessions:
+        cost = estimate_cost(s.usage_by_model, prices)
         w.writerow([
             s.source, s.session_id,
             s.started.isoformat() if s.started else "",
@@ -1186,6 +1548,11 @@ def render_csv(sessions: list[Session]) -> str:
             len(s.git_commits),
             sum(c["insertions"] for c in s.git_commits),
             sum(c["deletions"] for c in s.git_commits),
+            # blank when no user price table: never an invented cost
+            cost["total"] if cost["total"] is not None else "",
+            cost["currency"] or "",
+            str(cost["complete"]).lower() if cost["models"] else "",
+            ";".join(cost["unpriced_models"]),
         ])
     return buf.getvalue()
 
@@ -1269,6 +1636,8 @@ def _session_brief(s: Session, mode: str) -> dict:
         "tests_passed": sum(1 for c in tests if c.exit_code == 0),
         "tests_failed": sum(1 for c in tests if c.exit_code not in (0, None)),
         "usage": dict(sorted(s.usage.items())),
+        "usage_by_model": {m: dict(sorted(c.items()))
+                           for m, c in sorted(s.usage_by_model.items())},
         "errors": len(s.errors),
     }
 
@@ -1299,7 +1668,8 @@ def build_digest(sessions: list[Session], start: date, end: date,
                  client_name: str = "", project_name: str = "",
                  rate: float | None = None, currency: str = "USD",
                  billable_hours: float | None = None,
-                 git: bool = True) -> dict:
+                 git: bool = True,
+                 prices: dict | None = None) -> dict:
     """Group sessions by local calendar day inside [start, end)."""
     by_day: dict[date, list[dict]] = {}
     undated = 0
@@ -1340,6 +1710,8 @@ def build_digest(sessions: list[Session], start: date, end: date,
         git_commits = [_commit_to_dict(c, mode) for c in
                        sorted(seen.values(),
                               key=lambda c: c["committed_at"])]
+    totals["cost"] = estimate_cost(_merge_usage_by_model(included),
+                                   prices)
     totals["commits"] = len(git_commits)
     totals["commit_insertions"] = sum(c["insertions"]
                                        for c in git_commits)
@@ -1424,6 +1796,7 @@ def render_digest_markdown(digest: dict) -> str:
     if t["usage"]:
         bits = ", ".join(f"{k}: {v:,}" for k, v in t["usage"].items())
         out.append(f"- Model usage: {bits}")
+    out.extend(_cost_lines(t.get("cost") or estimate_cost({}, None)))
     if digest.get("git_commits"):
         out.append(f"- Commits in this period: **{t['commits']}** "
                    f"(+{t['commit_insertions']}/-{t['commit_deletions']})")
@@ -1514,6 +1887,11 @@ def render_digest_html(digest: dict) -> str:
                        if v["kind"] == "billable" else
                        f"Indicative value at {v['rate']:g} "
                        f"{v['currency']}/h*")
+    elif (t.get("cost") or {}).get("configured") \
+            and t["cost"]["total"] is not None:
+        value = _fmt_cost(t["cost"]["total"], t["cost"]["currency"])
+        value_label = ("Estimated model cost*" if t["cost"]["complete"]
+                       else "Estimated model cost (partial)*")
     elif t["usage"]:
         value = f"{sum(t['usage'].values()):,}"
         value_label = "Model usage (tokens, as recorded)"
@@ -1552,8 +1930,10 @@ def render_digest_html(digest: dict) -> str:
         f'<div class="stat accent"><b>{esc(value)}</b>'
         f"<small>{esc(value_label)}</small></div>",
         "</div>",
-        "<h2>By day</h2>",
     ]
+    out.extend(_cost_section_html(t.get("cost")
+                                  or estimate_cost({}, None)))
+    out.append("<h2>By day</h2>")
     if not t["sessions"]:
         out.append('<section class="session">No sessions recorded in '
                    "this period.</section>")
@@ -1616,6 +1996,8 @@ def render_digest_html(digest: dict) -> str:
         out.append("</section>")
     if digest.get("git_note"):
         out.append(f'<div class="foot">{esc(digest["git_note"])}</div>')
+    if (t.get("cost") or {}).get("configured") and t["cost"]["models"]:
+        out.append(f'<div class="foot">* {esc(_COST_NOTE)}</div>')
     out.append(f'<div class="foot">{esc(digest["footnote"])}</div>')
     out.append('<div class="sign">Generated locally from agent session '
                "transcripts · Secrets and email addresses "
@@ -1670,7 +2052,26 @@ def _parse_toml_fallback(text: str) -> dict:
         if not line or line.startswith("#"):
             continue
         if line.startswith("[") and line.endswith("]") and "=" not in line:
-            parts = [p.strip().strip("\"'") for p in line[1:-1].split(".")]
+            # dotted keys, quote-aware: [prices.models."gpt-5.2"] and
+            # [prices.models."claude-*"] keep the quoted part whole
+            parts, buf, quote = [], "", ""
+            for ch in line[1:-1]:
+                if quote:
+                    if ch == quote:
+                        quote = ""
+                    else:
+                        buf += ch
+                elif ch in "\"'":
+                    quote = ch
+                elif ch == ".":
+                    parts.append(buf.strip())
+                    buf = ""
+                else:
+                    buf += ch
+            if quote:
+                raise ConfigError(f"config line {lineno}: unterminated "
+                                  "quote in section header")
+            parts.append(buf.strip())
             if not all(parts):
                 raise ConfigError(f"config line {lineno}: bad section header")
             current = root
@@ -1785,8 +2186,16 @@ def list_profiles(config: dict) -> dict:
             for name, values in sorted(profiles.items())}
 
 
+def _validate_top_level(config: dict) -> None:
+    for key in config:
+        if key not in ("defaults", "profiles", "prices"):
+            raise ConfigError(f"unknown section [{key}]; allowed: "
+                              "defaults, profiles, prices")
+
+
 def resolve_settings(config: dict, profile_name: str | None) -> dict:
     """[defaults] merged under the named profile (CLI flags applied later)."""
+    _validate_top_level(config)
     settings = _validate_profile("defaults", config.get("defaults") or {})
     if profile_name:
         profiles = list_profiles(config)
@@ -1875,12 +2284,18 @@ def main(argv: list[str] | None = None) -> int:
         try:
             config = load_config(Path(args.config).expanduser()
                                  if args.config else None)
+            _validate_top_level(config)
             profiles = list_profiles(config)
             defaults = _validate_profile("defaults",
                                          config.get("defaults") or {})
+            prices = validate_prices(config)
         except ConfigError as exc:
             print(f"prooftab: {exc}", file=sys.stderr)
             return 2
+        if prices:
+            print(f"prices: {len(prices['models'])} model pattern(s), "
+                  f"{prices['currency']} per 1M tokens "
+                  f"({', '.join(sorted(prices['models']))})")
         if defaults:
             bits = ", ".join(f"{k}={v:g}" if isinstance(v, float) else f"{k}={v}" for k, v in sorted(defaults.items()))
             print(f"defaults: {bits}")
@@ -1904,6 +2319,7 @@ def main(argv: list[str] | None = None) -> int:
             config = load_config(Path(args.config).expanduser()
                                  if args.config else None)
             settings = resolve_settings(config, args.profile)
+            prices = validate_prices(config)
         except ConfigError as exc:
             print(f"prooftab: {exc}", file=sys.stderr)
             return 2
@@ -1951,7 +2367,7 @@ def main(argv: list[str] | None = None) -> int:
                               project_name=args.project, rate=args.rate,
                               currency=args.currency,
                               billable_hours=args.billable_hours,
-                              git=args.git)
+                              git=args.git, prices=prices)
         if args.format == "json":
             text = json.dumps(digest, ensure_ascii=False, indent=2)
         elif args.format == "html":
@@ -1992,20 +2408,23 @@ def main(argv: list[str] | None = None) -> int:
         attach_git_commits(sessions)
 
     if args.format == "json":
-        text = json.dumps([session_to_dict(s, args.mode) for s in sessions],
-                          ensure_ascii=False, indent=2)
+        text = json.dumps(
+            [session_to_dict(s, args.mode, prices) for s in sessions],
+            ensure_ascii=False, indent=2)
     elif args.format == "html":
         text = render_html(sessions, mode=args.mode, client_name=args.client,
                            project_name=args.project, rate=args.rate,
                            currency=args.currency,
-                           billable_hours=args.billable_hours)
+                           billable_hours=args.billable_hours,
+                           prices=prices)
     elif args.format == "csv":
-        text = render_csv(sessions)
+        text = render_csv(sessions, prices)
     else:
         text = render_markdown(sessions, mode=args.mode, client_name=args.client,
                                project_name=args.project, rate=args.rate,
                                currency=args.currency,
-                               billable_hours=args.billable_hours)
+                               billable_hours=args.billable_hours,
+                               prices=prices)
 
     if args.out:
         Path(args.out).write_text(text, encoding="utf-8")

@@ -79,6 +79,45 @@ defined; `--config PATH` (or `$PROOFTAB_CONFIG`) uses another file.
 Billable hours cannot be preset on purpose — confirm them per receipt
 with `--billable-hours`.
 
+## Cost estimation (your prices, never ours)
+
+ProofTab bundles **no model prices** and never guesses one. If you add
+a `[prices]` table to `~/.prooftab.toml`, receipts, `scan`, and
+`digest` show per-model tokens and an estimated cost (Markdown, HTML,
+JSON, and CSV), labeled as an estimate from your table — not a bill.
+Without a table, cost is explicitly "not estimated" and tokens are
+reported as recorded.
+
+```toml
+[prices]
+currency = "USD"
+
+# PLACEHOLDER numbers for illustration only — these are NOT real
+# prices. Fill in the per-1M-token prices from your own bill/plan.
+[prices.models."claude-*"]
+input = 1.0        # per 1M input tokens
+output = 2.0       # per 1M output tokens
+cache_read = 0.1   # optional; omit = cache tokens listed unpriced
+cache_write = 1.25 # optional
+
+[prices.models."gpt-5.2"]
+input = 1.0
+output = 2.0
+cache_read = 0.1
+```
+
+Matching: an exact model name beats a trailing-`*` prefix pattern,
+and among prefixes the longest wins (`claude-sonnet-*` over
+`claude-*`; `"*"` matches everything). Always quote the pattern.
+`input` and `output` are required (0 is allowed); `cache_read`,
+`cache_write`, and `other` (e.g. Gemini thought tokens) are optional —
+a bucket you do not price is listed as unpriced and the total is
+labeled a partial estimate, as is a model with no matching entry.
+Cached tokens are not double-charged: Codex/Gemini report them as a
+subset of input, Claude Code as separate counters, and ProofTab
+normalizes accordingly. `prooftab profiles` shows the configured
+patterns; invalid prices or unknown keys fail with a clear message.
+
 On Windows, use `python` instead of `python3`. Session files are
 discovered automatically:
 
@@ -112,7 +151,9 @@ there is no verifiable format to parse against (see ROADMAP).
 
 ## What a receipt contains
 
-- Summary: agent time, files changed, test runs with pass/fail, model usage
+- Summary: agent time, files changed, test runs with pass/fail, model
+  usage, and (only with your `[prices]` table) estimated model cost
+  per model
 - Per session: what was asked, files changed, commits that landed in
   the project repo during the session window (short SHA, subject,
   author, diffstat; digests list the whole period), commands run
@@ -132,9 +173,11 @@ See [examples/sample-receipt.md](examples/sample-receipt.md) and
   drop fields until updated.
 - Wall-clock agent time is not billable time. The rate line is labeled
   an estimate; use `--billable-hours` for invoices.
-- Token counts are reported as recorded; no price table is bundled, so
-  no invented dollar cost. Aider prints rounded counts (e.g. `2.4k`)
-  and records no session end time, so Aider durations stay unknown.
+- Token counts are reported as recorded; no price table is bundled,
+  so any cost shown is an estimate from prices you supplied yourself
+  (see Cost estimation) — check them against your bill. Aider prints
+  rounded counts (e.g. `2.4k`) and records no session end time, so
+  Aider durations stay unknown.
 - Listed commits are every commit in the project repo during the
   window, matched by commit time — ProofTab does not claim the agent
   made them. Git access is read-only (`git log` via the system git,
