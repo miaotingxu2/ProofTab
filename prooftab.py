@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 __version__ = VERSION
 
 # ---------------------------------------------------------------- redaction
@@ -1352,7 +1352,32 @@ code{background:#eef1f6;border:1px solid #e0e6f0;padding:1px 7px;border-radius:6
 .ok{color:#12805c;font-weight:750}.bad{color:#c0392b;font-weight:750}
 .foot{margin-top:30px;padding:16px 18px;background:#fff8f2;border:1px solid #ffe3d1;border-radius:12px;color:#8a5a3b;font-size:13px}
 .sign{margin-top:18px;color:#98a5ba;font-size:12.5px;text-align:center}
-@media print{body{background:#fff}.page{box-shadow:none;margin:0;max-width:none;border-radius:0}.grid{margin-top:18px}}
+/* Print / PDF: open the HTML receipt in a browser and print to PDF.
+   @page size:auto keeps the printer's own paper (A4 or Letter); the
+   margin boxes add a page footer where supported (Chrome 131+; Firefox
+   and Safari ignore them and print without the footer). */
+@page{size:auto;margin:14mm 12mm 16mm;
+@bottom-center{content:"ProofTab · page " counter(page) " of " counter(pages);font:11px -apple-system,"Segoe UI",Roboto,sans-serif;color:#98a5ba}}
+@media print{
+*{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+body{background:#fff;font-size:14px}
+.page{box-shadow:none;margin:0;max-width:none;border-radius:0;overflow:visible}
+.hero{padding:26px 30px;break-inside:avoid}
+.body{padding:20px 4px 0}
+.grid{margin:16px 0 8px;break-inside:avoid}
+.stat{box-shadow:none;break-inside:avoid}
+h2{break-after:avoid}
+.shead{break-after:avoid}
+.session{break-inside:avoid}
+.row{break-inside:avoid}
+.foot,.sign{break-inside:avoid}
+thead{display:table-header-group}
+tfoot{display:table-footer-group}
+tr{break-inside:avoid}
+code{overflow-wrap:anywhere}
+a{color:inherit;text-decoration:none}
+a[href^="http"]:after{content:" (" attr(href) ")";font-size:12px;color:#66758c}
+}
 @media(max-width:640px){.page{margin:0;border-radius:0}.hero,.body{padding-left:22px;padding-right:22px}.grid{grid-template-columns:1fr 1fr;margin-top:-44px}h1{font-size:26px}}
 """
 

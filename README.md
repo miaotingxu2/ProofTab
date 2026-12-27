@@ -166,6 +166,29 @@ there is no verifiable format to parse against (see ROADMAP).
 See [examples/sample-receipt.md](examples/sample-receipt.md) and
 [examples/sample-receipt.html](examples/sample-receipt.html).
 
+## Exporting PDF
+
+PDF export goes through the HTML receipt — there is no native PDF
+writer (yet; it will only be added if the browser route proves not
+enough). Generate the HTML, open it in your browser, then:
+
+1. Press `Ctrl+P` (Windows/Linux) or `Cmd+P` (macOS).
+2. Choose **Save as PDF** as the destination.
+3. Paper size: A4 or Letter, whichever you normally send — the
+   stylesheet uses `size:auto`, so your selection is respected, with
+   print margins already set. Leave margins on **Default**.
+4. Background graphics: leave it on if offered. The stylesheet forces
+   brand colors to print (`print-color-adjust:exact`), so the dark
+   header and accent stay crisp either way in Chrome; for an
+   ink-saving copy, pick grayscale/draft in your printer settings
+   instead.
+
+Session cards, the summary stats, and headings are kept from splitting
+across pages, and Chrome 131+ adds a "ProofTab · page X of Y" footer
+to every page. Firefox and Safari print the same layout but ignore
+the page footer (they do not support CSS margin boxes yet). The same
+steps work for `digest --format html`.
+
 ## Honest limitations
 
 - Session file formats are internal to each agent and change

@@ -4,6 +4,25 @@ All notable changes to ProofTab are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.9.0] - 2026-12-27
+
+### Added
+- PDF export via the HTML print stylesheet: open a `--format html`
+  receipt (or digest) in a browser and print / save as PDF. The shared
+  stylesheet now sets `@page` margins with `size:auto` (your printer's
+  A4 or Letter, not a forced paper size) and a "ProofTab · page X of
+  Y" margin-box footer, keeps session cards, summary stats, headings
+  and table rows from splitting across pages (`break-inside:avoid`,
+  repeating `thead`/`tfoot` for tables), and forces brand colors to
+  print (`print-color-adjust:exact`) so the dark header stays crisp
+  instead of washing out. Screen layout is unchanged. Margin-box
+  footers need Chrome 131+; Firefox and Safari ignore them and print
+  the same pages without the footer. There is still no native PDF
+  writer — that stays demand-driven (see ROADMAP). Verified by
+  printing a 12-session receipt to PDF in headless Chromium (4 pages,
+  no split cards, footer on every page; A4 honored when selected).
+  53 unit tests (3 new).
+
 ## [0.8.0] - 2026-12-27
 
 ### Added

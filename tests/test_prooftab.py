@@ -188,6 +188,41 @@ class HtmlRendering(unittest.TestCase):
         self.assertIn("&lt;script&gt;", page)
         self.assertIn("&lt;img", page)
 
+    def test_print_stylesheet_for_pdf(self):
+        page = receipt.render_html(self.sessions, mode="client")
+        for needle in ("@page{size:auto", "margin:14mm 12mm 16mm",
+                       "@bottom-center", "counter(page)", "counter(pages)",
+                       "@media print{", "print-color-adjust:exact",
+                       ".session{break-inside:avoid}",
+                       ".stat{box-shadow:none;break-inside:avoid}",
+                       "h2{break-after:avoid}",
+                       "thead{display:table-header-group}",
+                       "tfoot{display:table-footer-group}",
+                       "tr{break-inside:avoid}",
+                       'a[href^="http"]:after'):
+            self.assertIn(needle, page)
+        # print rules must not weaken redaction
+        self.assertNotIn("EXAMPLEKEY1234567890", page)
+        self.assertNotIn("dev@example.com", page)
+
+    def test_screen_layout_unchanged_by_print_rules(self):
+        page = receipt.render_html(self.sessions)
+        for needle in ("linear-gradient(135deg,#101828",
+                       ".grid{display:grid;grid-template-columns:"
+                       "repeat(4,1fr);gap:14px;margin:-58px 0 8px",
+                       ".stat.accent b{color:#e85d1f}",
+                       "@media(max-width:640px)"):
+            self.assertIn(needle, page)
+
+    def test_digest_shares_print_stylesheet(self):
+        from datetime import date
+        digest = receipt.build_digest(self.sessions, date(2026, 12, 21),
+                                      date(2026, 12, 27), "2026-W52")
+        page = receipt.render_digest_html(digest)
+        self.assertIn("@page{size:auto", page)
+        self.assertIn("print-color-adjust:exact", page)
+        self.assertIn(".session{break-inside:avoid}", page)
+
     def test_billable_and_no_rate_fallback(self):
         page = receipt.render_html(self.sessions, rate=80, billable_hours=2)
         self.assertIn("$160.00", page)

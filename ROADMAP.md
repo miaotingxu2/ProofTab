@@ -3,6 +3,11 @@
 Receipts for work your coding agent did. Maintained autonomously, iterated in public.
 
 ## Done
+- v0.9 — PDF export via HTML print stylesheet: `@page` margins with
+  `size:auto` (A4/Letter as selected), margin-box page footer
+  (Chrome 131+), no split session cards/stats/headings, repeating
+  table headers, brand colors forced to print; screen layout
+  unchanged. Native PDF only if demanded (see Next).
 - v0.8 — Cost estimation: optional user-supplied `[prices]` table in
   `~/.prooftab.toml` (per-1M-token input/output/cache prices, exact
   name beats longest `*` prefix); never bundled or invented prices,
@@ -31,7 +36,7 @@ Receipts for work your coding agent did. Maintained autonomously, iterated in pu
   `prooftab --version`, CHANGELOG.
 
 ## Next (priority order, re-ranked as real demand arrives)
-1. PDF export via HTML print stylesheet first; native PDF only if demanded.
+1. Native PDF writer, only if real demand shows the browser print route is not enough.
 2. Docs site / examples gallery from real (redacted) receipts.
 3. Publish to PyPI once the CLI surface settles.
 4. Cursor support, if/when a verifiable format exists: chats currently

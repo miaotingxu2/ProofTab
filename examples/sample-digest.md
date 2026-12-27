@@ -1,8 +1,8 @@
-# Shop fixes — weekly digest
+# Shop fixes
 
 Prepared for: **Acme Store**  
 Period: **2026-W52 (2026-12-21 to 2026-12-27)**  
-Generated: 2026-12-27 19:18  
+Generated: 2026-12-27 19:21  
 Sessions covered: **5**
 
 ## Week summary
