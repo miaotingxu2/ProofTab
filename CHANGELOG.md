@@ -4,6 +4,16 @@ All notable changes to ProofTab are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-27
+
+### Added
+- HTML receipt format (`--format html`): a single self-contained,
+  printable page (no external assets, print stylesheet included) with a
+  summary card row (agent time, files changed, test runs, indicative or
+  billable value) and per-session cards. Same redaction and trimming as
+  the Markdown receipt; all session text is HTML-escaped. Send it to a
+  client as-is or print it to PDF from the browser.
+
 ## [0.2.0] - 2026-12-26
 
 ### Added

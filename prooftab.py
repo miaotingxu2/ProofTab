@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import html
 import io
 import json
 import os
@@ -25,7 +26,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 __version__ = VERSION
 
 # ---------------------------------------------------------------- redaction
@@ -508,6 +509,185 @@ def render_markdown(sessions: list[Session], mode: str = "client",
     return "\n".join(out)
 
 
+_CURRENCY_SYMBOL = {"USD": "$", "EUR": "\u20ac", "GBP": "\u00a3", "CNY": "\u00a5", "JPY": "\u00a5"}
+
+_HTML_CSS = """
+*{box-sizing:border-box}
+body{margin:0;background:#eef1f6;color:#17202e;font:15px/1.6 -apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+.page{max-width:840px;margin:36px auto;background:#fff;border-radius:20px;overflow:hidden;box-shadow:0 24px 60px rgba(23,32,46,.14)}
+.hero{background:linear-gradient(135deg,#101828 0%,#1d2b45 60%,#27406b 100%);color:#fff;padding:36px 44px 30px;position:relative}
+.hero:after{content:"";position:absolute;right:-70px;top:-70px;width:230px;height:230px;border-radius:50%;background:radial-gradient(circle,rgba(255,138,76,.35),transparent 65%)}
+.top{display:flex;justify-content:space-between;align-items:center;position:relative;z-index:1}
+.brand{font-weight:800;font-size:19px;letter-spacing:.02em}.brand span{color:#ff8a4c}
+h1{font-size:32px;line-height:1.2;margin:26px 0 8px;position:relative;z-index:1}
+.meta{color:#b8c4d8;font-size:14px;position:relative;z-index:1}.meta b{color:#fff}
+.body{padding:30px 44px 40px}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:-58px 0 8px;position:relative;z-index:2}
+.stat{background:#fff;border:1px solid #e6ebf2;border-radius:14px;padding:16px 18px;box-shadow:0 10px 26px rgba(23,32,46,.10)}
+.stat b{display:block;font-size:26px;line-height:1.15;color:#101828}
+.stat small{color:#66758c;font-size:12.5px}
+.stat.accent b{color:#e85d1f}
+h2{font-size:13px;letter-spacing:.14em;text-transform:uppercase;color:#8a97ab;margin:34px 0 14px}
+.session{border:1px solid #e6ebf2;border-radius:16px;padding:20px 22px;margin-bottom:16px;background:#fbfcfe}
+.shead{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px}
+.shead .who{font-weight:750;font-size:16px}
+.chip{background:#eaf0fb;color:#27406b;border-radius:999px;padding:2px 10px;font-size:12px;font-weight:700}
+.chip.time{background:#f1f4f9;color:#66758c;font-weight:600}
+.row{display:flex;gap:12px;margin:7px 0}
+.row .k{flex:0 0 74px;color:#8a97ab;font-size:13px;font-weight:700;padding-top:1px}
+.row .v{flex:1;min-width:0;overflow-wrap:anywhere}
+code{background:#eef1f6;border:1px solid #e0e6f0;padding:1px 7px;border-radius:6px;font-size:13px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.ok{color:#12805c;font-weight:750}.bad{color:#c0392b;font-weight:750}
+.foot{margin-top:30px;padding:16px 18px;background:#fff8f2;border:1px solid #ffe3d1;border-radius:12px;color:#8a5a3b;font-size:13px}
+.sign{margin-top:18px;color:#98a5ba;font-size:12.5px;text-align:center}
+@media print{body{background:#fff}.page{box-shadow:none;margin:0;max-width:none;border-radius:0}.grid{margin-top:18px}}
+@media(max-width:640px){.page{margin:0;border-radius:0}.hero,.body{padding-left:22px;padding-right:22px}.grid{grid-template-columns:1fr 1fr;margin-top:-44px}h1{font-size:26px}}
+"""
+
+
+def _fmt_money(amount: float, currency: str) -> str:
+    symbol = _CURRENCY_SYMBOL.get(currency.upper())
+    return f"{symbol}{amount:,.2f}" if symbol else f"{amount:,.2f} {currency}"
+
+
+def render_html(sessions: list[Session], mode: str = "client",
+                client_name: str = "", project_name: str = "",
+                rate: float | None = None, currency: str = "USD",
+                billable_hours: float | None = None) -> str:
+    """Printable, self-contained HTML receipt (no external assets)."""
+    client = mode == "client"
+    clean = (lambda t: redact(t, emails=client))
+    esc = lambda t: html.escape(str(t), quote=True)  # noqa: E731
+    title = project_name or "Coding agent work receipt"
+    generated = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
+
+    total_files: Counter = Counter()
+    total_usage: Counter = Counter()
+    total_seconds = 0
+    for s in sessions:
+        total_files.update(s.files_changed)
+        total_usage.update(s.usage)
+        if s.duration:
+            total_seconds += int(s.duration.total_seconds())
+    tests = [c for s in sessions for c in s.tests_run]
+    passed = [c for c in tests if c.exit_code == 0]
+    failed = [c for c in tests if c.exit_code not in (0, None)]
+
+    if billable_hours is not None and rate:
+        value, value_label = _fmt_money(billable_hours * rate, currency), \
+            f"Billable {billable_hours:g} h \u00d7 {rate:g} {currency}/h"
+    elif rate and total_seconds:
+        value = _fmt_money(total_seconds / 3600 * rate, currency)
+        value_label = f"Indicative value at {rate:g} {currency}/h*"
+    elif total_usage:
+        value = f"{sum(total_usage.values()):,}"
+        value_label = "Model usage (tokens, as recorded)"
+    else:
+        value, value_label = str(len(sessions)), "Sessions covered"
+
+    meta_bits = []
+    if client_name:
+        meta_bits.append(f"Prepared for <b>{esc(client_name)}</b>")
+    meta_bits.append(f"Generated {esc(generated)}")
+    meta_bits.append(f"Sessions covered: <b>{len(sessions)}</b>")
+
+    out = [
+        "<!doctype html>",
+        '<html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">',
+        f"<title>{esc(title)} \u00b7 ProofTab receipt</title>",
+        f"<style>{_HTML_CSS}</style></head><body><main class=\"page\">",
+        '<header class="hero">',
+        '<div class="top"><div class="brand">Proof<span>Tab</span></div></div>',
+        f"<h1>{esc(title)}</h1>",
+        f'<div class="meta">{" &nbsp;\u00b7&nbsp; ".join(meta_bits)}</div>',
+        "</header>",
+        '<div class="body">',
+        '<div class="grid">',
+        f'<div class="stat"><b>{esc(_fmt_duration(timedelta(seconds=total_seconds)))}</b>'
+        "<small>Agent time (wall clock)</small></div>",
+        f'<div class="stat"><b>{len(total_files)}</b><small>Files changed</small></div>',
+        f'<div class="stat"><b>{len(tests)}</b><small>Test runs'
+        + (f" \u00b7 {len(passed)} passed" + (f", {len(failed)} failed" if failed else "")
+           if tests else "") + "</small></div>",
+        f'<div class="stat accent"><b>{esc(value)}</b><small>{esc(value_label)}</small></div>',
+        "</div>",
+        "<h2>Sessions</h2>",
+    ]
+
+    source_label = {"codex": "Codex", "claude": "Claude Code"}
+    for i, s in enumerate(sessions, 1):
+        when = ""
+        if s.started:
+            when = s.started.astimezone().strftime("%H:%M")
+            if s.ended:
+                when += " \u2192 " + s.ended.astimezone().strftime("%H:%M")
+            when += f" ({_fmt_duration(s.duration)})"
+        out.append('<section class="session">')
+        out.append('<div class="shead"><span class="who">Session '
+                   f'{i}</span><span><span class="chip">'
+                   f'{esc(source_label.get(s.source, s.source))}</span>'
+                   + (f' <span class="chip time">{esc(when)}</span>' if when else "")
+                   + "</span></div>")
+        if s.cwd or s.models:
+            bits = []
+            if s.cwd:
+                bits.append(f"<code>{esc(s.cwd)}</code>")
+            if s.models:
+                bits.append(esc(", ".join(s.models)))
+            out.append('<div class="row"><div class="k">Project</div>'
+                       f'<div class="v">{" \u00b7 ".join(bits)}</div></div>')
+        if s.prompts:
+            shown = s.prompts if not client else s.prompts[:10]
+            asked = "<br>".join(esc(_short(clean(p), 500 if not client else 280))
+                                for p in shown)
+            if client and len(s.prompts) > 10:
+                asked += f"<br>\u2026and {len(s.prompts) - 10} more instructions"
+            out.append('<div class="row"><div class="k">Asked</div>'
+                       f'<div class="v">{asked}</div></div>')
+        if s.files_changed:
+            files = " ".join(
+                f"<code>{esc(path)}</code>" + (f" (\u00d7{n})" if n > 1 else "")
+                for path, n in s.files_changed.most_common())
+            out.append('<div class="row"><div class="k">Files</div>'
+                       f'<div class="v">{files}</div></div>')
+        if s.commands:
+            shown_cmds = s.commands if not client else \
+                [c for c in s.commands if c.is_test] or s.commands[:10]
+            lines = []
+            for c in shown_cmds:
+                mark = ""
+                if c.exit_code is not None:
+                    mark = (' <span class="ok">\u2713 passed</span>' if c.exit_code == 0
+                            else f' <span class="bad">\u2717 exit {c.exit_code}</span>')
+                lines.append(f"<code>{esc(_short(clean(c.command), 160))}</code>{mark}")
+            hidden = len(s.commands) - len(shown_cmds)
+            if hidden > 0:
+                lines.append(f"\u2026and {hidden} more commands")
+            label = "Tests" if client and any(c.is_test for c in shown_cmds) else "Commands"
+            out.append(f'<div class="row"><div class="k">{label}</div>'
+                       f'<div class="v">{"<br>".join(lines)}</div></div>')
+        if s.assistant_messages:
+            out.append('<div class="row"><div class="k">Outcome</div><div class="v">'
+                       + esc(clean(_short(s.assistant_messages[-1], 1200)))
+                       + "</div></div>")
+        if s.errors:
+            errs = "<br>".join(esc(_short(clean(e), 200)) for e in s.errors[:10])
+            out.append('<div class="row"><div class="k">Errors</div>'
+                       f'<div class="v">{errs}</div></div>')
+        out.append("</section>")
+
+    if rate and billable_hours is None:
+        out.append('<div class="foot">* Estimate only \u2014 confirm billable hours '
+                   "before invoicing. Agent wall-clock time is not billable time.</div>")
+    out.append('<div class="sign">Generated locally from agent session transcripts'
+               " \u00b7 Secrets and email addresses "
+               + ("redacted in client mode" if client else "redacted (emails kept in internal mode)")
+               + " \u00b7 No external assets \u00b7 Prints cleanly to PDF</div>")
+    out.append("</div></main></body></html>")
+    return "\n".join(out) + "\n"
+
+
 def render_csv(sessions: list[Session]) -> str:
     buf = io.StringIO()
     w = csv.writer(buf)
@@ -538,7 +718,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def common(p):
-        p.add_argument("--format", choices=["md", "json", "csv"], default="md")
+        p.add_argument("--format", choices=["md", "html", "json", "csv"], default="md")
         p.add_argument("--mode", choices=["client", "internal"], default="client",
                        help="client mode redacts emails and trims detail (default)")
         p.add_argument("--client", default="", help="client name for the header")
@@ -605,6 +785,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.format == "json":
         text = json.dumps([session_to_dict(s, args.mode) for s in sessions],
                           ensure_ascii=False, indent=2)
+    elif args.format == "html":
+        text = render_html(sessions, mode=args.mode, client_name=args.client,
+                           project_name=args.project, rate=args.rate,
+                           currency=args.currency,
+                           billable_hours=args.billable_hours)
     elif args.format == "csv":
         text = render_csv(sessions)
     else:

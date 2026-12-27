@@ -71,6 +71,57 @@ class Rendering(unittest.TestCase):
         self.assertEqual(len(csv_text.strip().splitlines()), 3)
 
 
+class HtmlRendering(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.sessions = [receipt.load_session(FIXTURES / "codex-session.jsonl"),
+                        receipt.load_session(FIXTURES / "claude-session.jsonl")]
+
+    def test_structure_and_summary(self):
+        page = receipt.render_html(self.sessions, client_name="Acme Store",
+                                   project_name="Shop fixes \u2014 work receipt",
+                                   rate=80)
+        self.assertTrue(page.startswith("<!doctype html>"))
+        for needle in ("Proof<span>Tab</span>", "Shop fixes", "Acme Store",
+                       'class="hero"', 'class="grid"', 'class="session"',
+                       'class="chip"', "Files changed", "Test runs",
+                       "$9.33", "Indicative value at 80 USD/h",
+                       "Agent wall-clock time is not billable time",
+                       "src/checkout.py", "src/Home.tsx", "\u2713 passed"):
+            self.assertIn(needle, page)
+        # self-contained: no external assets
+        self.assertNotIn("http://", page)
+        self.assertNotIn("https://", page)
+        self.assertNotIn("<script", page)
+        self.assertNotIn("<link", page)
+
+    def test_redacts_like_markdown(self):
+        page = receipt.render_html(self.sessions, mode="client")
+        self.assertNotIn("EXAMPLEKEY1234567890", page)
+        self.assertNotIn("dev@example.com", page)
+        self.assertIn("[REDACTED]", page)
+
+    def test_escapes_user_text(self):
+        evil = receipt.Session(source="codex", path="x")
+        evil.prompts = ['<script>alert("x")</script> & <b>bold</b>']
+        evil.files_changed['a"><img src=x onerror=alert(1)>.py'] += 1
+        evil.assistant_messages = ["done <iframe src=evil></iframe>"]
+        page = receipt.render_html([evil], client_name='<img onerror="x">',
+                                   project_name="T <b>&</b>")
+        self.assertNotIn("<script>alert", page)
+        self.assertNotIn("<img", page)
+        self.assertNotIn("<iframe", page)
+        self.assertIn("&lt;script&gt;", page)
+        self.assertIn("&lt;img", page)
+
+    def test_billable_and_no_rate_fallback(self):
+        page = receipt.render_html(self.sessions, rate=80, billable_hours=2)
+        self.assertIn("$160.00", page)
+        self.assertIn("Billable 2 h", page)
+        page = receipt.render_html(self.sessions)
+        self.assertIn("Model usage (tokens, as recorded)", page)
+
+
 class Version(unittest.TestCase):
     def test_version_flag(self):
         out = io.StringIO()

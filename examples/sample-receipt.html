@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Shop fixes — work receipt · ProofTab receipt</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#eef1f6;color:#17202e;font:15px/1.6 -apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+.page{max-width:840px;margin:36px auto;background:#fff;border-radius:20px;overflow:hidden;box-shadow:0 24px 60px rgba(23,32,46,.14)}
+.hero{background:linear-gradient(135deg,#101828 0%,#1d2b45 60%,#27406b 100%);color:#fff;padding:36px 44px 30px;position:relative}
+.hero:after{content:"";position:absolute;right:-70px;top:-70px;width:230px;height:230px;border-radius:50%;background:radial-gradient(circle,rgba(255,138,76,.35),transparent 65%)}
+.top{display:flex;justify-content:space-between;align-items:center;position:relative;z-index:1}
+.brand{font-weight:800;font-size:19px;letter-spacing:.02em}.brand span{color:#ff8a4c}
+h1{font-size:32px;line-height:1.2;margin:26px 0 8px;position:relative;z-index:1}
+.meta{color:#b8c4d8;font-size:14px;position:relative;z-index:1}.meta b{color:#fff}
+.body{padding:30px 44px 40px}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:-58px 0 8px;position:relative;z-index:2}
+.stat{background:#fff;border:1px solid #e6ebf2;border-radius:14px;padding:16px 18px;box-shadow:0 10px 26px rgba(23,32,46,.10)}
+.stat b{display:block;font-size:26px;line-height:1.15;color:#101828}
+.stat small{color:#66758c;font-size:12.5px}
+.stat.accent b{color:#e85d1f}
+h2{font-size:13px;letter-spacing:.14em;text-transform:uppercase;color:#8a97ab;margin:34px 0 14px}
+.session{border:1px solid #e6ebf2;border-radius:16px;padding:20px 22px;margin-bottom:16px;background:#fbfcfe}
+.shead{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px}
+.shead .who{font-weight:750;font-size:16px}
+.chip{background:#eaf0fb;color:#27406b;border-radius:999px;padding:2px 10px;font-size:12px;font-weight:700}
+.chip.time{background:#f1f4f9;color:#66758c;font-weight:600}
+.row{display:flex;gap:12px;margin:7px 0}
+.row .k{flex:0 0 74px;color:#8a97ab;font-size:13px;font-weight:700;padding-top:1px}
+.row .v{flex:1;min-width:0;overflow-wrap:anywhere}
+code{background:#eef1f6;border:1px solid #e0e6f0;padding:1px 7px;border-radius:6px;font-size:13px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.ok{color:#12805c;font-weight:750}.bad{color:#c0392b;font-weight:750}
+.foot{margin-top:30px;padding:16px 18px;background:#fff8f2;border:1px solid #ffe3d1;border-radius:12px;color:#8a5a3b;font-size:13px}
+.sign{margin-top:18px;color:#98a5ba;font-size:12.5px;text-align:center}
+@media print{body{background:#fff}.page{box-shadow:none;margin:0;max-width:none;border-radius:0}.grid{margin-top:18px}}
+@media(max-width:640px){.page{margin:0;border-radius:0}.hero,.body{padding-left:22px;padding-right:22px}.grid{grid-template-columns:1fr 1fr;margin-top:-44px}h1{font-size:26px}}
+</style></head><body><main class="page">
+<header class="hero">
+<div class="top"><div class="brand">Proof<span>Tab</span></div></div>
+<h1>Shop fixes — work receipt</h1>
+<div class="meta">Prepared for <b>Acme Store</b> &nbsp;·&nbsp; Generated 2026-12-27 08:35 &nbsp;·&nbsp; Sessions covered: <b>2</b></div>
+</header>
+<div class="body">
+<div class="grid">
+<div class="stat"><b>7m 0s</b><small>Agent time (wall clock)</small></div>
+<div class="stat"><b>3</b><small>Files changed</small></div>
+<div class="stat"><b>2</b><small>Test runs · 1 passed</small></div>
+<div class="stat accent"><b>$9.33</b><small>Indicative value at 80 USD/h*</small></div>
+</div>
+<h2>Sessions</h2>
+<section class="session">
+<div class="shead"><span class="who">Session 1</span><span><span class="chip">Codex</span> <span class="chip time">18:00 → 18:04 (4m 0s)</span></span></div>
+<div class="row"><div class="k">Project</div><div class="v"><code>/home/dev/shop-api</code> · gpt-6.3-astra</div></div>
+<div class="row"><div class="k">Asked</div><div class="v">Fix the checkout 500 error, api_key=[REDACTED] mail me at [REDACTED_EMAIL]</div></div>
+<div class="row"><div class="k">Files</div><div class="v"><code>src/checkout.py</code> <code>tests/test_checkout.py</code></div></div>
+<div class="row"><div class="k">Tests</div><div class="v"><code>python -m pytest tests/test_checkout.py -q</code> <span class="ok">✓ passed</span><br>…and 1 more commands</div></div>
+<div class="row"><div class="k">Outcome</div><div class="v">Fixed the checkout 500: null cart guard added, regression test passes.</div></div>
+</section>
+<section class="session">
+<div class="shead"><span class="who">Session 2</span><span><span class="chip">Claude Code</span> <span class="chip time">19:00 → 19:03 (3m 0s)</span></span></div>
+<div class="row"><div class="k">Project</div><div class="v"><code>/home/dev/shop-web</code> · claude-sonnet-5</div></div>
+<div class="row"><div class="k">Asked</div><div class="v">Add a discount banner to the homepage</div></div>
+<div class="row"><div class="k">Files</div><div class="v"><code>src/Home.tsx</code></div></div>
+<div class="row"><div class="k">Tests</div><div class="v"><code>npm test</code></div></div>
+<div class="row"><div class="k">Outcome</div><div class="v">Banner added and tests pass.</div></div>
+</section>
+<div class="foot">* Estimate only — confirm billable hours before invoicing. Agent wall-clock time is not billable time.</div>
+<div class="sign">Generated locally from agent session transcripts · Secrets and email addresses redacted in client mode · No external assets · Prints cleanly to PDF</div>
+</div></main></body></html>

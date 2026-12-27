@@ -40,6 +40,10 @@ python3 prooftab.py file ~/.codex/sessions/2026/12/26/rollout-*.jsonl
 # aggregate the last 7 days into one weekly receipt
 python3 prooftab.py scan --days 7 --out weekly-receipt.md
 
+# printable HTML receipt to send a client (or print to PDF)
+python3 prooftab.py latest --client "Acme Store" --rate 80 \
+    --format html --out receipt.html
+
 # see what session files exist
 python3 prooftab.py list
 ```
@@ -59,7 +63,7 @@ discovered automatically:
 | `--project "Title"` | Report title |
 | `--rate 80 --currency USD` | Adds an indicative value line from agent wall-clock time |
 | `--billable-hours 2.5` | Confirmed billable hours; replaces the estimate |
-| `--format md\|json\|csv` | Output format |
+| `--format md\|html\|json\|csv` | Output format (`html` = printable client receipt) |
 | `--out file.md` | Write to a file instead of stdout |
 
 ## What a receipt contains
@@ -70,7 +74,8 @@ discovered automatically:
 - Redaction of API keys, tokens, passwords, private keys, and (in
   client mode) email addresses
 
-See [examples/sample-receipt.md](examples/sample-receipt.md).
+See [examples/sample-receipt.md](examples/sample-receipt.md) and
+[examples/sample-receipt.html](examples/sample-receipt.html).
 
 ## Honest limitations
 
