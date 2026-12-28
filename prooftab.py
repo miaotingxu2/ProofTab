@@ -15,6 +15,7 @@ skipped, never fatal.
 from __future__ import annotations
 
 import argparse
+import calendar
 import csv
 import html
 import io
@@ -29,7 +30,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.9.3"
+VERSION = "0.10.0"
 __version__ = VERSION
 
 # ---------------------------------------------------------------- redaction
@@ -1362,7 +1363,8 @@ def render_markdown(sessions: list[Session], mode: str = "client",
                     client_name: str = "", project_name: str = "",
                     rate: float | None = None, currency: str = "USD",
                     billable_hours: float | None = None,
-                    prices: dict | None = None) -> str:
+                    prices: dict | None = None,
+                    period: str = "") -> str:
     client = mode == "client"
     clean = (lambda t: redact(t, emails=client))
     out: list[str] = []
@@ -1371,6 +1373,8 @@ def render_markdown(sessions: list[Session], mode: str = "client",
     out.append("")
     if client_name:
         out.append(f"Prepared for: **{client_name}**  ")
+    if period:
+        out.append(f"Period: **{period}**  ")
     out.append(f"Generated: {datetime.now().astimezone().strftime('%Y-%m-%d %H:%M')}  ")
     out.append(f"Sessions covered: **{len(sessions)}**")
     out.append("")
@@ -1553,7 +1557,8 @@ def render_html(sessions: list[Session], mode: str = "client",
                 client_name: str = "", project_name: str = "",
                 rate: float | None = None, currency: str = "USD",
                 billable_hours: float | None = None,
-                prices: dict | None = None) -> str:
+                prices: dict | None = None,
+                period: str = "") -> str:
     """Printable, self-contained HTML receipt (no external assets)."""
     client = mode == "client"
     clean = (lambda t: redact(t, emails=client))
@@ -1593,6 +1598,8 @@ def render_html(sessions: list[Session], mode: str = "client",
     meta_bits = []
     if client_name:
         meta_bits.append(f"Prepared for <b>{esc(client_name)}</b>")
+    if period:
+        meta_bits.append(f"Period <b>{esc(period)}</b>")
     meta_bits.append(f"Generated {esc(generated)}")
     meta_bits.append(f"Sessions covered: <b>{len(sessions)}</b>")
 
@@ -1756,13 +1763,62 @@ _SOURCE_LABEL = {"codex": "Codex", "claude": "Claude Code",
                  "gemini": "Gemini CLI", "aider": "Aider"}
 
 
+MAX_RANGE_DAYS = 366
+
+
+def _parse_iso_date(value: str, flag: str) -> date:
+    text = value.strip()
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", text):
+        raise ValueError(f"invalid {flag} {value!r}; use YYYY-MM-DD, "
+                         "e.g. 2026-12-01")
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        raise ValueError(f"invalid {flag} {value!r}; not a real "
+                         "calendar date") from None
+
+
 def digest_window(days: int | None = None, week: str | None = None,
-                  today: date | None = None) -> tuple[date, date, str]:
+                  today: date | None = None,
+                  since: str | None = None,
+                  until: str | None = None,
+                  month: str | None = None) -> tuple[date, date, str]:
     """(start, end_exclusive, label) in local calendar days.
 
     --days N covers today and the N-1 days before it; --week 2026-W52
-    covers that ISO week, Monday to Sunday.
+    covers that ISO week, Monday to Sunday; --since/--until cover an
+    explicit inclusive date range (e.g. a calendar month for an
+    invoice), --until defaulting to today; --month YYYY-MM covers
+    that whole calendar month. Ranges are capped at MAX_RANGE_DAYS
+    so a typo cannot render years of empty days.
     """
+    if month:
+        m = re.match(r"^(\d{4})-(\d{2})$", month.strip())
+        if not m or not 1 <= int(m.group(2)) <= 12:
+            raise ValueError(f"invalid --month {month!r}; use YYYY-MM, "
+                             "e.g. 2026-12")
+        year, mon = int(m.group(1)), int(m.group(2))
+        start = date(year, mon, 1)
+        last = date(year, mon, calendar.monthrange(year, mon)[1])
+        return start, last + timedelta(days=1), \
+            f"{month.strip()} ({start.isoformat()} to {last.isoformat()})"
+    if since or until:
+        if not since:
+            raise ValueError("--until needs --since (the start of the "
+                             "range), e.g. --since 2026-12-01 "
+                             "--until 2026-12-31")
+        start = _parse_iso_date(since, "--since")
+        last = (_parse_iso_date(until, "--until") if until
+                else (today or datetime.now().astimezone().date()))
+        if last < start:
+            raise ValueError(f"--until {last.isoformat()} is before "
+                             f"--since {start.isoformat()}")
+        if (last - start).days + 1 > MAX_RANGE_DAYS:
+            raise ValueError(f"date range is longer than "
+                             f"{MAX_RANGE_DAYS} days; split it into "
+                             "smaller periods")
+        return start, last + timedelta(days=1), \
+            f"{start.isoformat()} to {last.isoformat()}"
     if week:
         m = re.match(r"^(\d{4})-W(\d{2})$", week.strip())
         if not m:
@@ -2436,6 +2492,7 @@ def main(argv: list[str] | None = None) -> int:
                "  prooftab latest --profile acme --format html "
                "--out receipt.html\n"
                "  prooftab scan --days 7 --format csv\n"
+               "  prooftab scan --month 2026-12 --profile acme\n"
                "  prooftab digest --week 2026-W52 --out digest.md\n"
                "  prooftab list --source claude\n\n"
                "Receipts go to stdout (or --out); notes and errors go "
@@ -2505,12 +2562,24 @@ def main(argv: list[str] | None = None) -> int:
     common(p_latest)
 
     p_scan = sub.add_parser(
-        "scan", help="aggregate receipt over recent days",
-        description="Aggregate receipt over sessions from the last "
-                    "N days.")
+        "scan", help="aggregate receipt over a period",
+        description="Aggregate receipt over sessions in a period: "
+                    "the last N days, or an explicit --since/--until "
+                    "date range (e.g. a calendar month for an "
+                    "invoice). Range filtering uses each session's "
+                    "start date (local time), inclusive both ends.")
     source_arg(p_scan)
-    p_scan.add_argument("--days", type=int, default=7,
-                        help="look back this many days (default 7)")
+    p_scan.add_argument("--days", type=int, default=None,
+                        help="look back this many days (default 7; "
+                             "not with --since/--until)")
+    p_scan.add_argument("--since", default=None, metavar="YYYY-MM-DD",
+                        help="range start date (inclusive)")
+    p_scan.add_argument("--until", default=None, metavar="YYYY-MM-DD",
+                        help="range end date (inclusive; default "
+                             "today, needs --since)")
+    p_scan.add_argument("--month", default=None, metavar="YYYY-MM",
+                        help="cover one calendar month, e.g. 2026-12 "
+                             "(not with --days/--since/--until)")
     common(p_scan)
 
     p_digest = sub.add_parser(
@@ -2527,6 +2596,16 @@ def main(argv: list[str] | None = None) -> int:
     p_digest.add_argument("--week", default=None,
                           help="cover one ISO week, e.g. 2026-W52 "
                                "(Monday to Sunday)")
+    p_digest.add_argument("--since", default=None, metavar="YYYY-MM-DD",
+                          help="range start date (inclusive; not "
+                               "with --days/--week)")
+    p_digest.add_argument("--until", default=None, metavar="YYYY-MM-DD",
+                          help="range end date (inclusive; default "
+                               "today, needs --since)")
+    p_digest.add_argument("--month", default=None, metavar="YYYY-MM",
+                          help="cover one calendar month, e.g. "
+                               "2026-12 (not with --days/--week/"
+                               "--since/--until)")
     common(p_digest, format_help="output format: md, html or json "
                                  "(default md; csv is per-session, "
                                  "use scan)")
@@ -2620,7 +2699,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "latest" and args.count < 1:
             print("prooftab: --count must be at least 1", file=sys.stderr)
             return 2
-        if args.cmd == "scan" and args.days < 1:
+        if args.cmd == "scan" and args.days is not None and args.days < 1:
             print("prooftab: --days must be at least 1", file=sys.stderr)
             return 2
 
@@ -2648,13 +2727,18 @@ def main(argv: list[str] | None = None) -> int:
             print("prooftab: digest supports --format md|html|json "
                   "(csv is per-session; use scan)", file=sys.stderr)
             return 2
-        if args.days is not None and args.week:
-            print("prooftab: use either --days or --week, not both",
-                  file=sys.stderr)
+        chosen = [bool(args.days is not None), bool(args.week),
+                  bool(args.since or args.until), bool(args.month)]
+        if sum(chosen) > 1:
+            print("prooftab: use only one of --days, --week, --month "
+                  "or --since/--until", file=sys.stderr)
             return 2
         try:
             start, end, label = digest_window(days=args.days,
-                                              week=args.week)
+                                              week=args.week,
+                                              since=args.since,
+                                              until=args.until,
+                                              month=args.month)
         except ValueError as exc:
             print(f"prooftab: {exc}", file=sys.stderr)
             return 2
@@ -2710,10 +2794,33 @@ def main(argv: list[str] | None = None) -> int:
                   "Run `prooftab list` to see where ProofTab looks.",
                   file=sys.stderr)
             return 0
-    else:  # scan
-        paths = discover(args.source, args.days)
+    period = ""
+    scan_window = None
+    if args.cmd == "scan" and (args.since or args.until or args.month):
+        if args.days is not None or (args.month
+                                     and (args.since or args.until)):
+            print("prooftab: use only one of --days, --month or "
+                  "--since/--until", file=sys.stderr)
+            return 2
+        try:
+            scan_window = digest_window(since=args.since,
+                                        until=args.until,
+                                        month=args.month)
+        except ValueError as exc:
+            print(f"prooftab: {exc}", file=sys.stderr)
+            return 2
+        period = scan_window[2]
+        # No mtime cutoff: a past month must still find its sessions;
+        # filtering below uses each session's start date.
+        paths = discover(args.source)
         if not paths:
-            print(f"No sessions in the last {args.days} day(s).",
+            print(f"No sessions in {period}.", file=sys.stderr)
+            return 0
+    elif args.cmd == "scan":
+        days = args.days if args.days is not None else 7
+        paths = discover(args.source, days)
+        if not paths:
+            print(f"No sessions in the last {days} day(s).",
                   file=sys.stderr)
             return 0
 
@@ -2725,6 +2832,22 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 2
     sessions.sort(key=lambda s: s.started or datetime.min.replace(tzinfo=timezone.utc))
+    if scan_window is not None:
+        start, end, _label = scan_window
+        kept, undated = [], 0
+        for s in sessions:
+            if s.started is None:
+                undated += 1
+            elif start <= s.started.astimezone().date() < end:
+                kept.append(s)
+        sessions = kept
+        if undated:
+            print(f"prooftab: {undated} session(s) without a start "
+                  "timestamp were excluded from the date range",
+                  file=sys.stderr)
+        if not sessions:
+            print(f"No sessions in {period}.", file=sys.stderr)
+            return 0
     if args.cmd == "latest":
         sessions = sessions[-args.count:]
     if args.git:
@@ -2739,7 +2862,7 @@ def main(argv: list[str] | None = None) -> int:
                            project_name=args.project, rate=args.rate,
                            currency=args.currency,
                            billable_hours=args.billable_hours,
-                           prices=prices)
+                           prices=prices, period=period)
     elif args.format == "csv":
         text = render_csv(sessions, prices)
     else:
@@ -2747,7 +2870,7 @@ def main(argv: list[str] | None = None) -> int:
                                project_name=args.project, rate=args.rate,
                                currency=args.currency,
                                billable_hours=args.billable_hours,
-                               prices=prices)
+                               prices=prices, period=period)
 
     if args.out:
         note = f"({len(sessions)} session(s))"

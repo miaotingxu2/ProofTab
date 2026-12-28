@@ -4,6 +4,27 @@ All notable changes to ProofTab are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.10.0] - 2026-12-28
+
+### Added
+- Explicit date ranges for invoicing periods: `scan` and `digest`
+  accept `--since YYYY-MM-DD [--until YYYY-MM-DD]` (inclusive local
+  calendar dates, `--until` defaults to today), e.g.
+  `prooftab scan --since 2026-12-01 --until 2026-12-31 --profile acme`
+  for a calendar-month receipt. Range filtering uses each session's
+  start date; sessions without a start timestamp are excluded and
+  counted on stderr. The receipt header (Markdown and HTML) now
+  states the covered period. `--since/--until` cannot combine with
+  `--days`/`--week`; malformed dates, reversed ranges and ranges
+  longer than 366 days fail with a clear message (exit 2), and an
+  empty range still exits 0 like other nothing-found cases.
+- `--month YYYY-MM` shortcut on `scan` and `digest` for the common
+  whole-calendar-month invoicing period (leap years handled; cannot
+  combine with `--days`/`--week`/`--since`/`--until`).
+- README/examples screenshots are now self-generated SVG receipts
+  (`examples/receipt.svg`, `examples/digest.svg`) instead of PNGs, so
+  the images ship with the repository and no manual upload is needed.
+
 ## [0.9.3] - 2026-12-27
 
 ### Fixed

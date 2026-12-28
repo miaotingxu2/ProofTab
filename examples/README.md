@@ -19,9 +19,9 @@ so samples are stable wherever they are regenerated.
 
 ## Screenshots
 
-![HTML receipt](receipt.png)
+![HTML receipt](receipt.svg)
 
-![Weekly digest](digest.png)
+![Weekly digest](digest.svg)
 
 ## One receipt per agent
 

@@ -1313,6 +1313,160 @@ class PerformanceSmoke(unittest.TestCase):
         self.assertLess(elapsed, 5)
 
 
+class DateRange(unittest.TestCase):
+    """--since/--until explicit ranges for scan and digest (v0.10)."""
+
+    def test_window_range(self):
+        from datetime import date
+        start, end, label = receipt.digest_window(
+            since="2026-12-01", until="2026-12-31")
+        self.assertEqual((start, end), (date(2026, 12, 1),
+                                        date(2027, 1, 1)))
+        self.assertEqual(label, "2026-12-01 to 2026-12-31")
+        # until defaults to today
+        start, end, label = receipt.digest_window(
+            since="2026-12-20", today=date(2026, 12, 27))
+        self.assertEqual(end, date(2026, 12, 28))
+        self.assertEqual(label, "2026-12-20 to 2026-12-27")
+        # single day is a valid range
+        start, end, _ = receipt.digest_window(
+            since="2026-12-27", until="2026-12-27")
+        self.assertEqual((end - start).days, 1)
+
+    def test_window_range_rejects_bad_input(self):
+        for bad in ({"since": "2026/12/01"},
+                    {"since": "2026-2-1"},
+                    {"since": "2026-02-30"},
+                    {"since": "2026-12-31", "until": "2026-12-01"},
+                    {"until": "2026-12-31"},
+                    {"since": "2020-01-01", "until": "2026-12-31"}):
+            with self.assertRaises(ValueError, msg=str(bad)):
+                receipt.digest_window(**bad)
+
+    def _fixture_home(self, tmp):
+        sessions_dir = Path(tmp) / "sessions"
+        sessions_dir.mkdir()
+        shutil.copy(FIXTURES / "codex-session.jsonl", sessions_dir)
+        return {"CODEX_HOME": tmp, "CLAUDE_CONFIG_DIR": tmp,
+                "GEMINI_CLI_HOME": tmp}
+
+    def test_cli_scan_range_filters_and_labels_period(self):
+        # Codex fixture session starts 2026-12-26 (local date may
+        # shift a day by timezone; use a wide December range).
+        with tempfile.TemporaryDirectory() as tmp:
+            env = self._fixture_home(tmp)
+            out = io.StringIO()
+            with unittest.mock.patch.dict(os.environ, env):
+                with contextlib.redirect_stdout(out):
+                    code = receipt.main(
+                        ["scan", "--source", "codex", "--no-git",
+                         "--since", "2026-12-01",
+                         "--until", "2026-12-31"])
+            self.assertEqual(code, 0)
+            self.assertIn("Period: **2026-12-01 to 2026-12-31**",
+                          out.getvalue())
+            self.assertIn("Sessions covered: **1**", out.getvalue())
+            self.assertNotIn("EXAMPLEKEY1234567890", out.getvalue())
+            # a range with no sessions: exit 0, note on stderr
+            out, err = io.StringIO(), io.StringIO()
+            with unittest.mock.patch.dict(os.environ, env):
+                with contextlib.redirect_stdout(out), \
+                        contextlib.redirect_stderr(err):
+                    code = receipt.main(
+                        ["scan", "--source", "codex", "--no-git",
+                         "--since", "2026-11-01",
+                         "--until", "2026-11-30"])
+            self.assertEqual(code, 0)
+            self.assertEqual(out.getvalue(), "")
+            self.assertIn("No sessions in 2026-11-01 to 2026-11-30",
+                          err.getvalue())
+
+    def test_cli_range_conflicts_and_bad_dates_exit_2(self):
+        for argv in (["scan", "--days", "7", "--since", "2026-12-01"],
+                     ["scan", "--since", "nope"],
+                     ["scan", "--until", "2026-12-31"],
+                     ["scan", "--since", "2026-12-31",
+                      "--until", "2026-12-01"],
+                     ["digest", "--week", "2026-W52",
+                      "--since", "2026-12-01"],
+                     ["digest", "--days", "7",
+                      "--since", "2026-12-01"]):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = receipt.main(argv)
+            self.assertEqual(code, 2, argv)
+            self.assertIn("prooftab:", err.getvalue())
+
+    def test_cli_digest_range(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = self._fixture_home(tmp)
+            out = io.StringIO()
+            with unittest.mock.patch.dict(os.environ, env):
+                with contextlib.redirect_stdout(out):
+                    code = receipt.main(
+                        ["digest", "--source", "codex", "--no-git",
+                         "--since", "2026-12-01",
+                         "--until", "2026-12-31",
+                         "--format", "json"])
+            self.assertEqual(code, 0)
+            d = json.loads(out.getvalue())
+            self.assertEqual(d["totals"]["sessions"], 1)
+            self.assertEqual(len(d["days"]), 31)
+            self.assertEqual(d["period"]["label"], "2026-12-01 to 2026-12-31")
+
+    def test_window_month(self):
+        from datetime import date
+        start, end, label = receipt.digest_window(month="2026-12")
+        self.assertEqual((start, end), (date(2026, 12, 1),
+                                        date(2027, 1, 1)))
+        self.assertEqual(label, "2026-12 (2026-12-01 to 2026-12-31)")
+        # leap-year February
+        start, end, _ = receipt.digest_window(month="2028-02")
+        self.assertEqual((end - start).days, 29)
+        for bad in ("2026-13", "2026-00", "2026-1", "Dec 2026"):
+            with self.assertRaises(ValueError, msg=bad):
+                receipt.digest_window(month=bad)
+
+    def test_cli_month_scan_digest_and_conflicts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = self._fixture_home(tmp)
+            out = io.StringIO()
+            with unittest.mock.patch.dict(os.environ, env):
+                with contextlib.redirect_stdout(out):
+                    code = receipt.main(
+                        ["scan", "--source", "codex", "--no-git",
+                         "--month", "2026-12"])
+            self.assertEqual(code, 0)
+            self.assertIn("Period: **2026-12 (2026-12-01 to "
+                          "2026-12-31)**", out.getvalue())
+            out = io.StringIO()
+            with unittest.mock.patch.dict(os.environ, env):
+                with contextlib.redirect_stdout(out):
+                    code = receipt.main(
+                        ["digest", "--source", "codex", "--no-git",
+                         "--month", "2026-12", "--format", "json"])
+            self.assertEqual(code, 0)
+            d = json.loads(out.getvalue())
+            self.assertEqual(len(d["days"]), 31)
+        for argv in (["scan", "--month", "2026-12", "--days", "7"],
+                     ["scan", "--month", "2026-12",
+                      "--since", "2026-12-01"],
+                     ["scan", "--month", "2026-13"],
+                     ["digest", "--month", "2026-12",
+                      "--week", "2026-W52"]):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = receipt.main(argv)
+            self.assertEqual(code, 2, argv)
+
+    def test_period_in_html_header(self):
+        s = receipt.load_session(FIXTURES / "codex-session.jsonl")
+        page = receipt.render_html([s], period="2026-12-01 to "
+                                              "2026-12-31")
+        self.assertIn("Period <b>2026-12-01 to 2026-12-31</b>", page)
+        self.assertNotIn("Period <b>", receipt.render_html([s]))
+
+
 class Version(unittest.TestCase):
     def test_version_flag(self):
         out = io.StringIO()

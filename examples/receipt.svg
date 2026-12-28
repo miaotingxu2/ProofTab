@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1090" viewBox="0 0 1000 1090"><rect width="1000" height="100%" fill="#e9edf3"/>
+<defs><clipPath id="card"><rect x="70" y="40" width="860" height="1010" rx="22"/></clipPath></defs>
+<rect x="70" y="40" width="860" height="1010" rx="22" fill="#ffffff"/>
+<g clip-path="url(#card)">
+<path d="M70 62 a22 22 0 0 1 22-22 h816 a22 22 0 0 1 22 22 v128 H70 z" fill="#14213c"/>
+<circle cx="880" cy="70" r="95" fill="#1d2f52"/><circle cx="880" cy="70" r="62" fill="#263a5e"/><circle cx="880" cy="70" r="34" fill="#3a3a4a"/>
+<text x="118" y="92" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="700" fill="#ffffff" text-anchor="start">Proof</text>
+<text x="166" y="92" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="700" fill="#d08a5f" text-anchor="start">Tab</text>
+<text x="118" y="142" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="34" font-weight="700" fill="#ffffff" text-anchor="start">Shop fixes</text>
+<text x="118" y="170" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#b9c6d8" text-anchor="start">Prepared for Acme Store · Generated 2026-12-27 19:25 · Sessions covered: 2</text>
+</g>
+<rect x="118" y="182" width="180" height="86" rx="14" fill="#ffffff" stroke="#dde5ee"/>
+<text x="136" y="220" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="27" font-weight="700" fill="#16233a" text-anchor="start">7m 0s</text>
+<text x="136" y="242" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" font-weight="400" fill="#7d8ea3" text-anchor="start">Agent time (wall clock)</text>
+<rect x="314" y="182" width="180" height="86" rx="14" fill="#ffffff" stroke="#dde5ee"/>
+<text x="332" y="220" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="27" font-weight="700" fill="#16233a" text-anchor="start">3</text>
+<text x="332" y="242" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" font-weight="400" fill="#7d8ea3" text-anchor="start">Files changed</text>
+<rect x="510" y="182" width="180" height="86" rx="14" fill="#ffffff" stroke="#dde5ee"/>
+<text x="528" y="220" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="27" font-weight="700" fill="#16233a" text-anchor="start">2</text>
+<text x="528" y="242" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" font-weight="400" fill="#7d8ea3" text-anchor="start">Test runs · 1 passed</text>
+<rect x="706" y="182" width="180" height="86" rx="14" fill="#ffffff" stroke="#dde5ee"/>
+<text x="724" y="220" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="27" font-weight="700" fill="#b4653a" text-anchor="start">$9.33</text>
+<text x="724" y="242" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" font-weight="400" fill="#7d8ea3" text-anchor="start">Indicative value at 80</text>
+<text x="724" y="258" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" font-weight="400" fill="#7d8ea3" text-anchor="start">USD/h*</text>
+<text x="118" y="318" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" font-weight="700" fill="#7d8ea3" text-anchor="start" letter-spacing="2">MODEL COST (ESTIMATE)</text>
+<rect x="118" y="334" width="764" height="58" rx="12" fill="#f7f9fc" stroke="#dde5ee"/>
+<text x="140" y="370" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#7d8ea3" text-anchor="start">Cost</text>
+<text x="205" y="370" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#16233a" text-anchor="start">Not estimated — no user-supplied price table configured; token counts as recorded.</text>
+<text x="118" y="440" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" font-weight="700" fill="#7d8ea3" text-anchor="start" letter-spacing="2">SESSIONS</text>
+<rect x="118" y="456" width="764" height="222" rx="14" fill="#f7f9fc" stroke="#dde5ee"/>
+<text x="140" y="490" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="700" fill="#16233a" text-anchor="start">Session 1</text>
+<rect x="683" y="473" width="191" height="24" rx="12" fill="#e8eef5"/><text x="778.5" y="490" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#16233a" text-anchor="middle">18:00 → 18:04 (4m 0s)</text>
+<rect x="613" y="473" width="62" height="24" rx="12" fill="#e8eef5"/><text x="644.0" y="490" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#16233a" text-anchor="middle">Codex</text>
+<text x="140" y="522" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#7d8ea3" text-anchor="start">Project</text>
+<text x="215" y="522" font-family="'DejaVu Sans Mono',monospace" font-size="14.5" font-weight="400" fill="#16233a" text-anchor="start">/home/dev/shop-api · gpt-6.3-astra</text>
+<text x="140" y="552" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#7d8ea3" text-anchor="start">Asked</text>
+<text x="215" y="552" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14.5" font-weight="400" fill="#16233a" text-anchor="start">Fix the checkout 500 error, api_key=[REDACTED] mail me at [REDACTED_EMAIL]</text>
+<text x="140" y="582" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#7d8ea3" text-anchor="start">Files</text>
+<text x="215" y="582" font-family="'DejaVu Sans Mono',monospace" font-size="14.5" font-weight="400" fill="#16233a" text-anchor="start">src/checkout.py   tests/test_checkout.py</text>
+<text x="140" y="612" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#7d8ea3" text-anchor="start">Tests</text>
+<text x="215" y="612" font-family="'DejaVu Sans Mono',monospace" font-size="14.5" font-weight="400" fill="#16233a" text-anchor="start">python -m pytest tests/test_checkout.py -q   ✓ passed …and 1 more commands</text>
+<text x="140" y="642" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#7d8ea3" text-anchor="start">Outcome</text>
+<text x="215" y="642" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14.5" font-weight="400" fill="#16233a" text-anchor="start">Fixed the checkout 500: null cart guard added, regression test passes.</text>
+<rect x="118" y="694" width="764" height="222" rx="14" fill="#f7f9fc" stroke="#dde5ee"/>
+<text x="140" y="728" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="700" fill="#16233a" text-anchor="start">Session 2</text>
+<rect x="683" y="711" width="191" height="24" rx="12" fill="#e8eef5"/><text x="778.5" y="728" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#16233a" text-anchor="middle">19:00 → 19:03 (3m 0s)</text>
+<rect x="565" y="711" width="110" height="24" rx="12" fill="#e8eef5"/><text x="620.0" y="728" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#16233a" text-anchor="middle">Claude Code</text>
+<text x="140" y="760" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#7d8ea3" text-anchor="start">Project</text>
+<text x="215" y="760" font-family="'DejaVu Sans Mono',monospace" font-size="14.5" font-weight="400" fill="#16233a" text-anchor="start">/home/dev/shop-web · claude-sonnet-5</text>
+<text x="140" y="790" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#7d8ea3" text-anchor="start">Asked</text>
+<text x="215" y="790" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14.5" font-weight="400" fill="#16233a" text-anchor="start">Add a discount banner to the homepage</text>
+<text x="140" y="820" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#7d8ea3" text-anchor="start">Files</text>
+<text x="215" y="820" font-family="'DejaVu Sans Mono',monospace" font-size="14.5" font-weight="400" fill="#16233a" text-anchor="start">src/Home.tsx</text>
+<text x="140" y="850" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#7d8ea3" text-anchor="start">Tests</text>
+<text x="215" y="850" font-family="'DejaVu Sans Mono',monospace" font-size="14.5" font-weight="400" fill="#16233a" text-anchor="start">npm test</text>
+<text x="140" y="880" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#7d8ea3" text-anchor="start">Outcome</text>
+<text x="215" y="880" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14.5" font-weight="400" fill="#16233a" text-anchor="start">Banner added and tests pass.</text>
+<rect x="118" y="936" width="764" height="52" rx="12" fill="#fdf3ec" stroke="#f3ddcd"/>
+<text x="140" y="968" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#8a5a3b" text-anchor="start">* Estimate only — confirm billable hours before invoicing. Agent wall-clock time is not billable time.</text>
+<text x="500" y="1022" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" font-weight="400" fill="#7d8ea3" text-anchor="middle">Generated locally from agent session transcripts · Secrets and email addresses redacted in client mode</text>
+<text x="500" y="1042" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" font-weight="400" fill="#7d8ea3" text-anchor="middle">No external assets · Prints cleanly to PDF</text></svg>

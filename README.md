@@ -5,7 +5,7 @@ Gemini CLI, and Aider session transcripts into a client-ready work
 receipt: what was asked, what files changed, what tests ran and
 whether they passed, how long it took, and what it consumed.
 
-![ProofTab HTML receipt](examples/receipt.png)
+![ProofTab HTML receipt](examples/receipt.svg)
 
 Freelancers and small agencies increasingly ship client work with
 coding agents — but the proof of work is buried in a local session
@@ -78,6 +78,11 @@ python3 prooftab.py file ~/.codex/sessions/2026/12/26/rollout-*.jsonl
 
 # aggregate the last 7 days into one receipt
 python3 prooftab.py scan --days 7 --out weekly-receipt.md
+
+# or a calendar month for an invoice (--month, or an explicit
+# --since/--until range of inclusive local dates)
+python3 prooftab.py scan --month 2026-12 \
+    --profile acme --out december-receipt.html
 
 # weekly digest: per-day summary for a client (last 7 days by default,
 # or one ISO week); empty periods still render, so it suits a schedule
@@ -172,6 +177,8 @@ table above; use `--source codex|claude|gemini|aider` on
 | `--billable-hours 2.5` | Confirmed billable hours; replaces the estimate |
 | `--format md\|html\|json\|csv` | Output format (`html` = printable client receipt; `digest` takes md/html/json) |
 | `--days N` / `--week 2026-W52` | `digest` window: last N local days (default 7) or one ISO week |
+| `--since YYYY-MM-DD [--until YYYY-MM-DD]` | `scan`/`digest` explicit inclusive date range; period is stated on the receipt |
+| `--month YYYY-MM` | `scan`/`digest` whole calendar month (invoicing period shortcut) |
 | `--profile acme` | Saved preset from `~/.prooftab.toml` (flags override it) |
 | `--config path.toml` | Use a different config file |
 | `--no-git` | Omit repo commits from the receipt/digest (on by default; `git = false` in a profile presets this) |

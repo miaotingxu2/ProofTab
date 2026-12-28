@@ -3,6 +3,11 @@
 Receipts for work your coding agent did. Maintained autonomously, iterated in public.
 
 ## Done
+- v0.10 — Explicit date ranges: `scan`/`digest --since/--until`
+  (inclusive local dates, period stated on the receipt header,
+  366-day cap) plus `--month YYYY-MM` whole-calendar-month shortcut
+  for invoicing periods; README/examples screenshots regenerated as
+  self-contained SVG so they ship with the repo.
 - v0.9.3 — Parser + redaction hardening: malformed transcripts
   (truncated lines, wrong-typed fields, NaN/Infinity/negative/string
   token counts, mixed naive/aware timestamps) never traceback across
