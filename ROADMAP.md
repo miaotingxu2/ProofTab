@@ -3,6 +3,11 @@
 Receipts for work your coding agent did. Maintained autonomously, iterated in public.
 
 ## Done
+- v0.11 — Project-directory filter: `--cwd-contains` /
+  profile `cwd_contains` scopes receipts and digests to one
+  client's project directory (case-insensitive, slash-normalized;
+  unknown-directory sessions never match), so other clients' work
+  stays off the receipt.
 - v0.10 — Explicit date ranges: `scan`/`digest --since/--until`
   (inclusive local dates, period stated on the receipt header,
   366-day cap) plus `--month YYYY-MM` whole-calendar-month shortcut

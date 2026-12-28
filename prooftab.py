@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 __version__ = VERSION
 
 # ---------------------------------------------------------------- redaction
@@ -2251,6 +2251,27 @@ def render_digest_html(digest: dict) -> str:
     return "\n".join(out) + "\n"
 
 
+def _cwd_matches(cwd: str, needle: str) -> bool:
+    """Case-insensitive substring match on the session's project dir,
+    with Windows backslashes normalized so a profile written on one
+    OS still matches sessions recorded on the other. A session with
+    no recorded project dir never matches a filter: unknown is not
+    "belongs to this client"."""
+    if not cwd or not needle:
+        return False
+    return (needle.replace("\\", "/").casefold()
+            in cwd.replace("\\", "/").casefold())
+
+
+def filter_sessions_by_cwd(sessions: list[Session],
+                           needle: str) -> tuple[list[Session], int]:
+    """(kept, excluded_count) for --cwd-contains / cwd_contains."""
+    if not needle:
+        return sessions, 0
+    kept = [s for s in sessions if _cwd_matches(s.cwd, needle)]
+    return kept, len(sessions) - len(kept)
+
+
 # ------------------------------------------------------------- client profiles
 #
 # Optional ~/.prooftab.toml with saved client/project/rate presets:
@@ -2270,7 +2291,7 @@ def render_digest_html(digest: dict) -> str:
 # they are confirmed per receipt, never preset.
 
 _PROFILE_KEYS = ("client", "project", "rate", "currency", "mode", "format",
-                 "git")
+                 "git", "cwd_contains")
 _PROFILE_MODES = ("client", "internal")
 _PROFILE_FORMATS = ("md", "html", "json", "csv")
 
@@ -2537,6 +2558,11 @@ def main(argv: list[str] | None = None) -> int:
                        help="confirmed billable hours, confirmed per "
                             "receipt (positive number; overrides the "
                             "estimate, never preset in a profile)")
+        p.add_argument("--cwd-contains", default=None, metavar="TEXT",
+                       help="only sessions whose project directory "
+                            "contains TEXT (case-insensitive); keeps "
+                            "other clients' work off this receipt; "
+                            "presettable as cwd_contains in a profile")
         p.add_argument("--git", action=argparse.BooleanOptionalAction,
                        default=None,
                        help="list repo commits in the session window "
@@ -2654,6 +2680,7 @@ def main(argv: list[str] | None = None) -> int:
                   '  client = "Acme Store"\n'
                   '  project = "Shop fixes"\n'
                   "  rate = 80\n"
+                  '  cwd_contains = "shop-api"\n'
                   '  currency = "USD"\n\n'
                   "then run: prooftab latest --profile acme")
             return 0
@@ -2675,7 +2702,7 @@ def main(argv: list[str] | None = None) -> int:
         for key, builtin in (("format", "md"), ("mode", "client"),
                              ("client", ""), ("project", ""),
                              ("rate", None), ("currency", "USD"),
-                             ("git", True)):
+                             ("git", True), ("cwd_contains", "")):
             if getattr(args, key) is None:
                 setattr(args, key, settings.get(key, builtin))
         # Same rules the config validator applies to profiles, now
@@ -2689,6 +2716,14 @@ def main(argv: list[str] | None = None) -> int:
                 not math.isfinite(args.billable_hours)
                 or args.billable_hours <= 0):
             print("prooftab: --billable-hours must be a positive number",
+                  file=sys.stderr)
+            return 2
+        args.cwd_contains = str(args.cwd_contains or "").strip()
+        _argv = argv if argv is not None else sys.argv[1:]
+        if args.cwd_contains == "" and any(
+                a == "--cwd-contains" or a.startswith("--cwd-contains=")
+                for a in _argv):
+            print("prooftab: --cwd-contains must be non-empty text",
                   file=sys.stderr)
             return 2
         args.currency = str(args.currency).strip().upper()
@@ -2753,6 +2788,12 @@ def main(argv: list[str] | None = None) -> int:
                   f"{exc.filename or ''} {exc.strerror or exc}".strip(),
                   file=sys.stderr)
             return 2
+        sessions, excluded = filter_sessions_by_cwd(
+            sessions, args.cwd_contains)
+        if excluded:
+            print(f"prooftab: cwd filter excluded {excluded} "
+                  "session(s) outside the project directory",
+                  file=sys.stderr)
         digest = build_digest(sessions, start, end, label=label,
                               mode=args.mode, client_name=args.client,
                               project_name=args.project, rate=args.rate,
@@ -2848,6 +2889,15 @@ def main(argv: list[str] | None = None) -> int:
         if not sessions:
             print(f"No sessions in {period}.", file=sys.stderr)
             return 0
+    sessions, excluded = filter_sessions_by_cwd(
+        sessions, args.cwd_contains)
+    if excluded:
+        print(f"prooftab: cwd filter excluded {excluded} "
+              "session(s) outside the project directory",
+              file=sys.stderr)
+    if not sessions:
+        print("No sessions match the cwd filter.", file=sys.stderr)
+        return 0
     if args.cmd == "latest":
         sessions = sessions[-args.count:]
     if args.git:

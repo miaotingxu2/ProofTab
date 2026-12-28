@@ -114,13 +114,19 @@ format = "html"
 client = "Acme Store"
 project = "Shop fixes"
 rate = 80
+cwd_contains = "shop-api"
 ```
 
 Then `prooftab latest --profile acme`. Explicit flags override the
 profile, which overrides `[defaults]`. `prooftab profiles` lists what is
 defined; `--config PATH` (or `$PROOFTAB_CONFIG`) uses another file.
 Billable hours cannot be preset on purpose — confirm them per receipt
-with `--billable-hours`.
+with `--billable-hours`. `cwd_contains` scopes the profile to one
+project directory: only sessions recorded under a directory containing
+that text (case-insensitive) reach the receipt or digest, so another
+client's work cannot leak in; `--cwd-contains TEXT` does the same
+without a profile, and sessions with no recorded directory never
+match a filter.
 
 ## Cost estimation (your prices, never ours)
 

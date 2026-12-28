@@ -4,6 +4,19 @@ All notable changes to ProofTab are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.11.0] - 2026-12-28
+
+### Added
+- Project-directory filter: `--cwd-contains TEXT` on `file`,
+  `latest`, `scan` and `digest` keeps only sessions whose recorded
+  project directory contains TEXT (case-insensitive, Windows
+  backslashes normalized either way), so another client's work
+  cannot leak into a receipt or digest. Presettable per client as
+  `cwd_contains` in a profile (explicit flag wins). Sessions with
+  no recorded project directory never match a filter; exclusions
+  are counted on stderr, and a filter that matches nothing exits 0
+  (digest still renders its zero digest).
+
 ## [0.10.0] - 2026-12-28
 
 ### Added

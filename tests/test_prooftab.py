@@ -1467,6 +1467,75 @@ class DateRange(unittest.TestCase):
         self.assertNotIn("Period <b>", receipt.render_html([s]))
 
 
+class CwdFilter(unittest.TestCase):
+    def _s(self, cwd):
+        return receipt.Session(source="codex", path="x", cwd=cwd)
+
+    def test_match_semantics(self):
+        sessions = [self._s("/home/dev/Shop-API"),
+                    self._s(r"C:\work\shop-api\sub"),
+                    self._s("/home/dev/other-client"), self._s("")]
+        kept, excluded = receipt.filter_sessions_by_cwd(
+            sessions, "shop-api")
+        self.assertEqual(len(kept), 2)
+        self.assertEqual(excluded, 2)
+        # Windows-style needle matches POSIX-recorded cwd too
+        kept, _ = receipt.filter_sessions_by_cwd(
+            sessions, r"dev\shop")
+        self.assertEqual(len(kept), 1)
+        kept, excluded = receipt.filter_sessions_by_cwd(sessions, "")
+        self.assertEqual((len(kept), excluded), (4, 0))
+
+    def test_cli_file_filter_and_empty(self):
+        fixture = str(FIXTURES / "codex-session.jsonl")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = receipt.main(["file", fixture,
+                                 "--cwd-contains", "no-such-project"])
+        self.assertEqual(code, 0)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("excluded 1", err.getvalue())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = receipt.main(["file", fixture,
+                                 "--cwd-contains", "SHOP"])
+        self.assertEqual(code, 0)
+        self.assertIn("shop-api", out.getvalue())
+
+    def test_profile_preset_and_flag_override(self):
+        fh = tempfile.NamedTemporaryFile(
+            "w", suffix=".toml", delete=False, encoding="utf-8")
+        fh.write('[profiles.acme]\nclient = "Acme"\n'
+                 'cwd_contains = "other-client"\n')
+        fh.close()
+        self.addCleanup(Path(fh.name).unlink, missing_ok=True)
+        fixture = str(FIXTURES / "codex-session.jsonl")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = receipt.main(["file", fixture, "--config", fh.name,
+                                 "--profile", "acme"])
+        self.assertEqual((code, out.getvalue()), (0, ""))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = receipt.main(["file", fixture, "--config", fh.name,
+                                 "--profile", "acme",
+                                 "--cwd-contains", "shop-api"])
+        self.assertEqual(code, 0)
+        self.assertIn("Acme", out.getvalue())
+        # bad profile value / empty flag: exit 2, no traceback
+        cfg = receipt.load_config(Path(fh.name))
+        cfg["profiles"]["acme"]["cwd_contains"] = "  "
+        with self.assertRaises(receipt.ConfigError):
+            receipt.resolve_settings(cfg, "acme")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = receipt.main(["file", fixture,
+                                 "--cwd-contains", " "])
+        self.assertEqual(code, 2)
+
+
 class Version(unittest.TestCase):
     def test_version_flag(self):
         out = io.StringIO()
