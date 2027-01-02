@@ -33,7 +33,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
-VERSION = "0.18.0"
+VERSION = "0.19.0"
 __version__ = VERSION
 
 # ---------------------------------------------------------------- redaction
@@ -2961,6 +2961,142 @@ def resolve_settings(config: dict, profile_name: str | None) -> dict:
     return settings
 
 
+def _toml_string(value: str) -> str:
+    """A TOML string for a prefilled value. Prefer a literal
+    (single-quoted) string when the value contains double quotes,
+    so names like Bob "The Builder" Ltd survive the minimal
+    Python 3.10 TOML parser; otherwise JSON escaping is a subset
+    TOML basic strings accept."""
+    if '"' in value and "'" not in value and "\n" not in value:
+        return f"'{value}'"
+    return json.dumps(value, ensure_ascii=False)
+
+
+def init_template(client: str = "Acme Store (example — edit me)",
+                  issuer: str = "Your Name (example — edit me)",
+                  rate: float = 80.0) -> str:
+    """Starter config text for `prooftab init`. Core profile fields
+    are active with obviously-placeholder values; tax/payment lines
+    and the price table are commented out so nothing placeholder
+    ever lands on a real receipt unedited."""
+    rate_text = f"{rate:g}"
+    return f'''# ProofTab config — created by `prooftab init`.
+# Edit the example values below, then run:
+#   prooftab doctor
+#   prooftab latest --profile acme
+# Explicit CLI flags win over the profile, which wins over
+# [defaults]. Full reference: README "Client profiles".
+
+[defaults]
+currency = "USD"
+# format = "html"   # md (default) | html | json | csv
+# mode = "client"   # client (default, redacts emails) | internal
+# git = true        # list repo commits in the session window
+
+[profiles.acme]
+client = {_toml_string(client)}
+issuer = {_toml_string(issuer)}
+project = "Example project (edit me)"
+rate = {rate_text}  # your hourly rate; the rate line is an estimate
+currency = "USD"
+# cwd_contains = "example-project-dir"  # uncomment to scope:
+# only sessions from a project directory containing this text
+# reach this client's receipt, so another client's work
+# cannot leak in. Left off until you set your real directory.
+# Optional billing lines — uncomment and edit to enable:
+# tax_rate = 20            # percent, on confirmed billable only
+# tax_label = "VAT"
+# payment_terms_days = 14  # due date = generated date + N days
+# payment_instructions = "Bank transfer — details on file"
+#
+# Deliberately NOT presettable (per receipt, never in a profile):
+#   --billable-hours  confirmed hours for that receipt
+#   --reference       invoice/receipt number for that receipt
+#   --due-date        explicit due date for that receipt
+
+# Optional model cost estimation, from YOUR prices only.
+# ProofTab bundles no price table and never guesses one.
+# The numbers below are PLACEHOLDERS, not real prices — replace
+# them with the per-1M-token prices from your own bill/plan,
+# then uncomment the whole section to enable cost estimates.
+#
+# [prices]
+# currency = "USD"
+#
+# [prices.models."claude-*"]
+# input = 1.0        # PLACEHOLDER per 1M input tokens
+# output = 2.0       # PLACEHOLDER per 1M output tokens
+# cache_read = 0.1   # optional
+# cache_write = 1.25 # optional
+'''
+
+
+def init_config(config_arg: str | None = None,
+                client: str | None = None,
+                issuer: str | None = None,
+                rate: float | None = None) -> tuple[str, int]:
+    """Write the starter config; never overwrite an existing file.
+    Prefill values go through the same profile validation as a
+    hand-written config, and bad values write nothing. Returns
+    (message, exit_code); errors are messages, never tracebacks."""
+    prefill = {}
+    if client is not None:
+        prefill["client"] = client
+    if issuer is not None:
+        prefill["issuer"] = issuer
+    if rate is not None:
+        prefill["rate"] = rate
+    try:
+        clean = _validate_profile("profiles.acme", prefill)
+    except ConfigError as exc:
+        return f"prooftab: {exc}", 2
+    path = (Path(config_arg).expanduser() if config_arg
+            else default_config_path())
+    if path.exists() or path.is_symlink():
+        return (f"prooftab: {path} already exists — not "
+                "overwriting it. Edit it directly, or pass "
+                "--config PATH to write a starter config "
+                "elsewhere."), 2
+    text = init_template(
+        client=clean.get("client",
+                         "Acme Store (example — edit me)"),
+        issuer=clean.get("issuer",
+                         "Your Name (example — edit me)"),
+        rate=clean.get("rate", 80.0))
+    # Self-check: the template must parse and validate with the
+    # same loader a receipt run uses, or init wrote a broken file.
+    try:
+        parsed = _parse_toml_fallback(text)
+        _validate_top_level(parsed)
+        resolve_settings(parsed, "acme")
+        validate_prices(parsed)
+    except ConfigError as exc:  # pragma: no cover - template bug
+        return f"prooftab: starter config is invalid: {exc}", 2
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # "x" = exclusive create: refuse rather than overwrite,
+        # even if the file appeared after the check above.
+        with path.open("x", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+    except FileExistsError:
+        return (f"prooftab: {path} already exists — not "
+                "overwriting it."), 2
+    except OSError as exc:
+        return (f"prooftab: cannot write {path}: "
+                f"{exc.strerror or exc}"), 2
+    suffix = f" --config {path}" if config_arg else ""
+    message = (
+        f"Wrote starter config to {path}\n"
+        "Next steps:\n"
+        f"  1. Edit {path} — replace the example client, "
+        "issuer, project and rate.\n"
+        f"  2. prooftab doctor{suffix}   "
+        "(check session discovery and config)\n"
+        "  3. prooftab demo   (see a SAMPLE receipt)\n"
+        f"  4. prooftab latest --profile acme{suffix}")
+    return message, 0
+
+
 # -------------------------------------------------------------------- doctor
 
 _AGENT_LABELS = (("codex", "Codex", "set $CODEX_HOME if Codex keeps "
@@ -3179,6 +3315,7 @@ def main(argv: list[str] | None = None) -> int:
                "  prooftab scan --month 2026-12 --profile acme\n"
                "  prooftab digest --week 2026-W52 --out digest.md\n"
                "  prooftab demo --format html --out demo.html\n"
+               "  prooftab init\n"
                "  prooftab verify receipt.json\n"
                "  prooftab list --source claude\n"
                "  prooftab doctor\n\n"
@@ -3350,6 +3487,26 @@ def main(argv: list[str] | None = None) -> int:
     p_demo.add_argument("--out", default="",
                         help="write to this file instead of stdout")
 
+    p_init = sub.add_parser(
+        "init", help="write a starter ~/.prooftab.toml config",
+        description="Write a commented starter config "
+                    "(~/.prooftab.toml, or --config PATH / "
+                    "$PROOFTAB_CONFIG) with [defaults], an example "
+                    "[profiles.acme] to edit, and a commented-out "
+                    "placeholder price table. Never overwrites an "
+                    "existing config. Non-interactive.")
+    p_init.add_argument("--config", default=None,
+                        help="config file path to create (default "
+                             "~/.prooftab.toml or $PROOFTAB_CONFIG)")
+    p_init.add_argument("--client", default=None,
+                        help="prefill the example profile's client")
+    p_init.add_argument("--issuer", default=None,
+                        help="prefill the example profile's issuer "
+                             "(your name, \"Prepared by\")")
+    p_init.add_argument("--rate", type=float, default=None,
+                        help="prefill the example profile's hourly "
+                             "rate (positive number)")
+
     p_list = sub.add_parser(
         "list", help="list discovered session files",
         description="List session files discovered on this machine, "
@@ -3413,6 +3570,14 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stdout if code == 0 else sys.stderr)
         return code
 
+    if args.cmd == "init":
+        message, code = init_config(args.config, client=args.client,
+                                    issuer=args.issuer,
+                                    rate=args.rate)
+        print(message,
+              file=sys.stdout if code == 0 else sys.stderr)
+        return code
+
     if args.cmd == "demo":
         text = render_demo(args.format)
         if args.out:
@@ -3451,7 +3616,9 @@ def main(argv: list[str] | None = None) -> int:
                 for k, v in sorted(defaults.items()))
             print(f"defaults: {bits}")
         if not profiles:
-            print("No profiles defined. Create ~/.prooftab.toml with e.g.:\n\n"
+            print("No profiles defined. Run `prooftab init` to "
+                  "write a starter config, or create "
+                  "~/.prooftab.toml with e.g.:\n\n"
                   "  [profiles.acme]\n"
                   '  client = "Acme Store"\n'
                   '  issuer = "Your Name"\n'

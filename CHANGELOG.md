@@ -4,6 +4,27 @@ All notable changes to ProofTab are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.19.0] - 2027-01-02
+
+### Added
+- `prooftab init [--config PATH] [--client NAME] [--issuer NAME]
+  [--rate N]`: writes a commented starter config
+  (`~/.prooftab.toml`, or `--config`/`$PROOFTAB_CONFIG`) with
+  `[defaults]`, an example `[profiles.acme]` to edit, and the
+  price table commented out with placeholder numbers labeled
+  not real — nothing placeholder is active on a real receipt
+  (tax/payment/`cwd_contains` lines are commented until edited).
+  Per-receipt fields (`--billable-hours`, `--reference`,
+  `--due-date`) are explained in comments, never preset. Init
+  never overwrites: an existing file (or directory) at the path
+  exits 2 byte-untouched, with no `--force`. Parent directories
+  are created; prefill values go through the same profile
+  validation as a hand-written config and bad values write
+  nothing. Non-interactive; prints next steps (edit, `doctor`,
+  `demo`, `latest --profile acme`). The template self-checks
+  through the config loader before writing. 118 unit tests
+  (4 new).
+
 ## [0.18.0] - 2027-01-02
 
 ### Added

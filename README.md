@@ -28,6 +28,9 @@ pipx install git+https://github.com/miaotingxu2/ProofTab.git
 prooftab demo
 prooftab demo --format html --out demo.html
 
+# write a starter config to edit (never overwrites an existing one)
+prooftab init
+
 # receipt for your most recent session (any supported agent)
 prooftab latest --client "Acme Store" --rate 80 --format html --out receipt.html
 
@@ -122,8 +125,11 @@ python3 prooftab.py latest --profile acme --out receipt.html
 
 ## Client profiles
 
-Stop retyping `--client/--project/--rate` for every receipt. Save presets
-in `~/.prooftab.toml`:
+Stop retyping `--client/--project/--rate` for every receipt. Run
+`prooftab init` to write a commented starter `~/.prooftab.toml`
+(it never overwrites an existing config; `--config PATH` writes
+elsewhere, and `--client`/`--issuer`/`--rate` prefill the example
+profile), then edit the example values. Or write it yourself:
 
 ```toml
 [defaults]

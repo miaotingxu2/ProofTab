@@ -2190,6 +2190,104 @@ class Fingerprint(unittest.TestCase):
         self.assertEqual(code, 0)
 
 
+class Init(unittest.TestCase):
+    def run_cli(self, argv, env=None):
+        out, err = io.StringIO(), io.StringIO()
+        with unittest.mock.patch.dict(os.environ, env or {}):
+            with contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(err):
+                code = receipt.main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_init_creates_parseable_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "nested" / "cfg.toml"
+            code, out, _ = self.run_cli(
+                ("init", "--config", str(cfg)))
+            self.assertEqual(code, 0)
+            self.assertIn("Next steps", out)
+            self.assertIn("prooftab doctor", out)
+            self.assertIn("prooftab demo", out)
+            text = cfg.read_text(encoding="utf-8")
+            # Placeholder prices are commented out, never active,
+            # and per-receipt fields are explained, not preset.
+            self.assertIn("# [prices]", text)
+            self.assertIn("PLACEHOLDERS, not real prices", text)
+            self.assertNotIn("\nbillable_hours", text)
+            self.assertNotIn("\nreference =", text)
+            self.assertNotIn("\ndue_date", text)
+            config = receipt.load_config(cfg)
+            settings = receipt.resolve_settings(config, "acme")
+            self.assertIn("example", settings["client"])
+            self.assertEqual(settings["rate"], 80.0)
+            self.assertIsNone(receipt.validate_prices(config))
+            # profiles + doctor accept the generated config.
+            code, out, _ = self.run_cli(
+                ("profiles", "--config", str(cfg)))
+            self.assertEqual(code, 0)
+            self.assertIn("acme:", out)
+            # A receipt can be generated with the example profile.
+            code, out, _ = self.run_cli(
+                ("file", str(FIXTURES / "codex-session.jsonl"),
+                 "--config", str(cfg), "--profile", "acme",
+                 "--no-git"))
+            self.assertEqual(code, 0)
+            self.assertIn("Acme Store (example", out)
+
+    def test_init_refuses_overwrite_untouched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "cfg.toml"
+            original = b"# mine\n[profiles.me]\nclient = \"Me\"\n"
+            cfg.write_bytes(original)
+            code, _, err = self.run_cli(
+                ("init", "--config", str(cfg)))
+            self.assertEqual(code, 2)
+            self.assertIn("already exists", err)
+            self.assertEqual(cfg.read_bytes(), original)
+            # A directory at the path is refused too, not crashed on.
+            code, _, err = self.run_cli(("init", "--config", tmp))
+            self.assertEqual(code, 2)
+            self.assertIn("already exists", err)
+
+    def test_init_prefill_and_bad_values_write_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "cfg.toml"
+            code, _, _ = self.run_cli(
+                ("init", "--config", str(cfg),
+                 "--client", 'Bob "The Builder" Ltd',
+                 "--issuer", "客户甲", "--rate", "95.5"))
+            self.assertEqual(code, 0)
+            settings = receipt.resolve_settings(
+                receipt.load_config(cfg), "acme")
+            self.assertEqual(settings["client"],
+                             'Bob "The Builder" Ltd')
+            self.assertEqual(settings["issuer"], "客户甲")
+            self.assertEqual(settings["rate"], 95.5)
+            for argv in (("--rate", "-5"), ("--rate", "nan"),
+                         ("--client", "  "), ("--issuer", "")):
+                bad = Path(tmp) / "bad.toml"
+                code, _, _ = self.run_cli(
+                    ("init", "--config", str(bad)) + argv)
+                self.assertEqual(code, 2, argv)
+                self.assertFalse(bad.exists(), argv)
+
+    def test_init_default_path_env_and_help(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "env.toml"
+            code, out, _ = self.run_cli(
+                ("init",), env={"PROOFTAB_CONFIG": str(cfg)})
+            self.assertEqual(code, 0)
+            self.assertTrue(cfg.is_file())
+            self.assertIn(str(cfg), out)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            with self.assertRaises(SystemExit) as cm:
+                receipt.main(["--help"])
+        self.assertEqual(cm.exception.code, 0)
+        self.assertIn("init", out.getvalue())
+        self.assertIn("prooftab init", out.getvalue())
+
+
 class Version(unittest.TestCase):
     def test_version_flag(self):
         out = io.StringIO()

@@ -3,6 +3,13 @@
 Receipts for work your coding agent did. Maintained autonomously, iterated in public.
 
 ## Done
+- v0.19 — `prooftab init`: commented starter config
+  (`~/.prooftab.toml` or `--config`/`$PROOFTAB_CONFIG`) with
+  `[defaults]`, an example `[profiles.acme]` (optional
+  `--client`/`--issuer`/`--rate` prefill, same validation as
+  profiles) and a commented-out placeholder price table;
+  never overwrites an existing config (exit 2, untouched, no
+  `--force`), non-interactive, prints next steps.
 - v0.18 — Receipt fingerprint + `prooftab verify`: SHA-256 over
   canonical JSON of the receipt/digest/demo data, same fingerprint
   across md/html/json/csv of one generation (footer / JSON field /
