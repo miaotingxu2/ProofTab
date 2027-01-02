@@ -3,6 +3,12 @@
 Receipts for work your coding agent did. Maintained autonomously, iterated in public.
 
 ## Done
+- v0.18 — Receipt fingerprint + `prooftab verify`: SHA-256 over
+  canonical JSON of the receipt/digest/demo data, same fingerprint
+  across md/html/json/csv of one generation (footer / JSON field /
+  trailing CSV column); verify exits 0 on match, 2 on mismatch or
+  missing/malformed fingerprint. Tamper-evidence only — explicitly
+  not a signature or proof of authenticity.
 - v0.17 — `prooftab demo`: synthetic SAMPLE receipt (md/html/json/
   csv, `--out`) with no session files or config needed, so evaluators
   see output in seconds; fictional names/reference and an unmissable

@@ -3,7 +3,7 @@
 Prepared for: **Acme Store**  
 Prepared by: **Dev Example**  
 Reference: **INV-2026-001**  
-Generated: 2026-12-29 10:29  
+Generated: 2027-01-02 14:39  
 Sessions covered: **1**
 
 ## Summary
@@ -47,4 +47,6 @@ Fixed the checkout 500: null cart guard added, regression test passes.
 ---
 Commits listed are every commit in the project repository during the window, matched by commit time; they are not claimed to be made by the agent. Use --no-git to omit them.
 Generated locally from agent session transcripts. Secrets and email addresses are redacted in client mode.
+Fingerprint: `sha256:d289778436ffb36993a76630036f01f758b822287feaf2375b0534fd45fd9a99`  
+Fingerprint is tamper-evidence against the original hash, not a signature or proof of authenticity. Verify a JSON copy with `prooftab verify receipt.json`.
 

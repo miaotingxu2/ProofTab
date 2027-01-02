@@ -3,7 +3,7 @@
 Prepared for: **Acme Store**  
 Prepared by: **Dev Example**  
 Reference: **INV-2026-001**  
-Generated: 2026-12-29 10:29  
+Generated: 2027-01-02 14:39  
 Sessions covered: **1**
 
 ## Summary
@@ -37,4 +37,6 @@ Fixed the rounding in src/cart.py and the tests pass.
 
 ---
 Generated locally from agent session transcripts. Secrets and email addresses are redacted in client mode.
+Fingerprint: `sha256:0aa584c12821a0e1c7148cb1336c69221887f3dec7697b86183e56ec56026ab5`  
+Fingerprint is tamper-evidence against the original hash, not a signature or proof of authenticity. Verify a JSON copy with `prooftab verify receipt.json`.
 

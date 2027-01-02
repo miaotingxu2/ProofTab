@@ -854,9 +854,11 @@ class ExamplesGallery(unittest.TestCase):
 
     @staticmethod
     def _normalize(text):
-        # The only run-dependent content is the Generated timestamp.
-        return re.sub(r"Generated:?[ ]\d{4}-\d{2}-\d{2} \d{2}:\d{2}",
+        # Run-dependent content: the Generated timestamp, and the
+        # fingerprint (which hashes that timestamp).
+        text = re.sub(r"Generated:?[ ]\d{4}-\d{2}-\d{2} \d{2}:\d{2}",
                       "Generated <time>", text)
+        return re.sub(r"sha256:[0-9a-f]{64}", "sha256:<fp>", text)
 
     def test_gallery_regenerates_from_fixtures(self):
         if not shutil.which("git"):
@@ -1648,8 +1650,8 @@ class TaxLine(unittest.TestCase):
         self.assertIn("Total due incl. VAT 20%", page)
         self.assertIn("\u20ac240.00", page)
         csv_text = receipt.render_csv([self.s], **self.kw)
-        self.assertTrue(csv_text.splitlines()[1].endswith(
-            ",VAT,20.0,200.00,40.00,240.00,EUR,,,,false"))
+        self.assertIn(",VAT,20.0,200.00,40.00,240.00,EUR,,,,false,sha256:",
+                      csv_text.splitlines()[1])
         from datetime import date
         digest = receipt.build_digest(
             [self.s], date(2026, 12, 21), date(2026, 12, 28), **self.kw)
@@ -1744,9 +1746,9 @@ class PaymentDue(unittest.TestCase):
         csv_text = receipt.render_csv([self.s], **kw)
         self.assertTrue(csv_text.splitlines()[0].endswith(
             ",payment_due_date,payment_terms_days,"
-            "payment_instructions,sample"))
-        self.assertTrue(csv_text.splitlines()[1].endswith(
-            ",2027-01-15,,,false"))
+            "payment_instructions,sample,fingerprint"))
+        self.assertIn(",2027-01-15,,,false,sha256:",
+                      csv_text.splitlines()[1])
         from datetime import date
         digest = receipt.build_digest(
             [self.s], date(2026, 12, 21), date(2026, 12, 28), **kw)
@@ -2047,14 +2049,14 @@ class Demo(unittest.TestCase):
         code, out, _ = self.run_demo(("demo", "--format", "csv"))
         self.assertEqual(code, 0)
         lines = out.strip().splitlines()
-        self.assertTrue(lines[0].endswith(",sample"))
-        self.assertTrue(all(ln.endswith(",true")
+        self.assertTrue(lines[0].endswith(",sample,fingerprint"))
+        self.assertTrue(all(",true,sha256:" in ln
                             for ln in lines[1:]))
         # Real receipts carry sample=false, never a missing column.
         real = receipt.render_csv(
             [receipt.load_session(FIXTURES / "codex-session.jsonl")])
-        self.assertTrue(real.strip().splitlines()[1]
-                        .endswith(",false"))
+        self.assertIn(",false,sha256:",
+                      real.strip().splitlines()[1])
 
     def test_demo_out_and_bad_format(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2074,6 +2076,119 @@ class Demo(unittest.TestCase):
             with self.assertRaises(SystemExit) as cm:
                 receipt.main(["demo", "--format", "yaml"])
         self.assertEqual(cm.exception.code, 2)
+
+class Fingerprint(unittest.TestCase):
+    def run_cli(self, argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = receipt.main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    @staticmethod
+    def fp_of(text):
+        m = re.search(r"sha256:[0-9a-f]{64}", text)
+        return m.group(0) if m else None
+
+    def test_consistent_across_formats_same_generation(self):
+        # Same generated stamp => same fingerprint in every format.
+        s = receipt.load_session(FIXTURES / "codex-session.jsonl")
+        kw = dict(client_name="Acme", rate=80,
+                  generated="2027-01-02 14:37")
+        data = receipt.receipt_data([s], **kw)
+        fp = data["fingerprint"]
+        self.assertEqual(
+            self.fp_of(receipt.render_markdown(
+                [s], fingerprint=fp, **kw)), fp)
+        self.assertEqual(
+            self.fp_of(receipt.render_html(
+                [s], fingerprint=fp, **kw)), fp)
+        self.assertEqual(
+            self.fp_of(receipt.render_csv(
+                [s], fingerprint=fp,
+                generated=kw["generated"])), fp)
+        # Renderers computing it themselves agree too.
+        self.assertEqual(
+            self.fp_of(receipt.render_markdown([s], **kw)), fp)
+        self.assertIn("not a signature",
+                      receipt.render_markdown([s], **kw))
+
+    def test_verify_ok_tamper_and_old(self):
+        code, out, _ = self.run_cli(("demo", "--format", "json"))
+        self.assertEqual(code, 0)
+        env = json.loads(out)
+        self.assertRegex(env["fingerprint"],
+                         r"^sha256:[0-9a-f]{64}$")
+        with tempfile.TemporaryDirectory() as tmp:
+            good = Path(tmp) / "receipt.json"
+            good.write_text(out, encoding="utf-8")
+            code, out, _ = self.run_cli(("verify", str(good)))
+            self.assertEqual(code, 0)
+            self.assertIn("OK", out)
+            # Tamper: change a name, keep the fingerprint.
+            env["client"] = "Mallory"
+            bad = Path(tmp) / "tampered.json"
+            bad.write_text(json.dumps(env), encoding="utf-8")
+            code, _, err = self.run_cli(("verify", str(bad)))
+            self.assertEqual(code, 2)
+            self.assertIn("MISMATCH", err)
+            # Tamper a number.
+            env2 = json.loads(good.read_text(encoding="utf-8"))
+            env2["sessions"][0]["duration_seconds"] += 3600
+            bad.write_text(json.dumps(env2), encoding="utf-8")
+            code, _, err = self.run_cli(("verify", str(bad)))
+            self.assertEqual(code, 2)
+            self.assertIn("MISMATCH", err)
+            # Old receipt without fingerprint.
+            del env2["fingerprint"]
+            bad.write_text(json.dumps(env2), encoding="utf-8")
+            code, _, err = self.run_cli(("verify", str(bad)))
+            self.assertEqual(code, 2)
+            self.assertIn("no fingerprint", err)
+            # Invalid JSON, non-object, missing file: exit 2, no crash.
+            bad.write_text("{not json", encoding="utf-8")
+            self.assertEqual(self.run_cli(("verify", str(bad)))[0], 2)
+            bad.write_text("[1, 2]", encoding="utf-8")
+            self.assertEqual(self.run_cli(("verify", str(bad)))[0], 2)
+            self.assertEqual(
+                self.run_cli(("verify", str(Path(tmp) / "nope.json")))[0],
+                2)
+
+    def test_number_and_unicode_round_trip(self):
+        # 80.0 at generation, 80 after a JSON edit: same fingerprint.
+        data = {"client": "客户甲", "rate": 80.0, "hours": 2.5,
+                "neg_zero": -0.0, "nested": {"amount": 200.00}}
+        fp = receipt.canonical_fingerprint(data)
+        round_tripped = json.loads(json.dumps(
+            data, ensure_ascii=False).replace("80.0", "80"))
+        self.assertEqual(
+            receipt.canonical_fingerprint(round_tripped), fp)
+        # Unicode client name verifies end to end.
+        s = receipt.load_session(FIXTURES / "codex-session.jsonl")
+        env = receipt.receipt_data([s], client_name="客户甲",
+                                   rate=80, billable_hours=2.5)
+        text = json.dumps(env, ensure_ascii=False, indent=2)
+        code, msg = receipt.verify_receipt_data(json.loads(text))
+        self.assertEqual(code, 0, msg)
+
+    def test_demo_and_digest_fingerprints(self):
+        fps = {self.fp_of(receipt.render_demo(fmt))
+               for fmt in ("md", "html", "json", "csv")}
+        self.assertEqual(len(fps), 1)
+        self.assertNotIn(None, fps)
+        from datetime import date
+        d = receipt.build_digest([], date(2026, 12, 21),
+                                 date(2026, 12, 28))
+        self.assertEqual(
+            self.fp_of(receipt.render_digest_markdown(d)),
+            d["fingerprint"])
+        self.assertEqual(
+            self.fp_of(receipt.render_digest_html(d)),
+            d["fingerprint"])
+        code, _ = receipt.verify_receipt_data(
+            json.loads(json.dumps(d)))
+        self.assertEqual(code, 0)
+
 
 class Version(unittest.TestCase):
     def test_version_flag(self):

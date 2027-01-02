@@ -71,6 +71,10 @@ verifiable format to parse against (see [ROADMAP.md](ROADMAP.md)).
 - **Commits are not claimed.** Listed commits are everything that
   landed in the project repo during the window, matched by commit
   time — not asserted to be the agent's work.
+- **Fingerprint ≠ signature.** Every receipt and digest carries a
+  SHA-256 fingerprint of its data (see below). It is tamper-evidence
+  against the original hash, not proof of authenticity — anyone can
+  recompute a hash.
 
 ## Quick start
 
@@ -108,6 +112,9 @@ python3 prooftab.py doctor
 # no sessions yet? render the synthetic SAMPLE receipt instead
 # (md/html/json/csv, labeled SAMPLE in every format)
 python3 prooftab.py demo --format json
+
+# check a JSON receipt/digest against its fingerprint
+python3 prooftab.py verify receipt.json
 
 # reuse a saved client preset (see Client profiles below)
 python3 prooftab.py latest --profile acme --out receipt.html
@@ -246,6 +253,33 @@ agent, HTML receipt and weekly digest (with screenshots), a
 git-commits receipt, a cost-estimate receipt, and a client vs
 internal redaction pair — all generated from synthetic fixtures by
 `examples/generate_examples.py`.
+
+## Fingerprint and verify
+
+Every receipt, digest and demo output carries a fingerprint:
+`sha256:<hex>` over a canonical JSON form of its data (sorted keys,
+numbers normalized, the fingerprint field itself excluded). The same
+generation shows the same fingerprint in Markdown/HTML (footer),
+JSON (top-level `fingerprint` field) and CSV (trailing `fingerprint`
+column). The generation timestamp is part of the hashed data, so
+regenerating later produces a different fingerprint.
+
+```bash
+prooftab latest --format json --out receipt.json
+prooftab verify receipt.json   # exit 0 = unchanged, 2 = mismatch
+```
+
+`verify` recomputes the hash from the file's contents and compares.
+It also exits 2 for a missing fingerprint (receipts from before
+v0.18), a malformed fingerprint, invalid JSON, or an unreadable
+file — never a traceback.
+
+Honest limits: a fingerprint is **tamper-evidence against the
+original hash, not a signature and not proof of authenticity**.
+Anyone who changes the data can also recompute the hash; the check
+only helps when the original fingerprint reached you through a
+channel you trust (e.g. the footer of the HTML you were sent, or a
+hash quoted in email) and you compare the JSON against that.
 
 ## Exporting PDF
 

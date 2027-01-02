@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import calendar
 import csv
+import hashlib
 import html
 import io
 import json
@@ -32,7 +33,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
-VERSION = "0.17.0"
+VERSION = "0.18.0"
 __version__ = VERSION
 
 # ---------------------------------------------------------------- redaction
@@ -1457,6 +1458,131 @@ def _instructions_md_lines(text: str) -> list[str]:
             if ln else "" for ln in text.split("\n")]
 
 
+# ------------------------------------------------------- receipt fingerprint
+#
+# Every receipt/digest carries a SHA-256 fingerprint over a canonical
+# JSON form of its data, shown in every format, and `prooftab verify`
+# recomputes it from a JSON receipt/digest file. This is
+# tamper-evidence against the original hash only: it is NOT a
+# signature and NOT proof of authenticity — anyone can recompute a
+# hash over changed data. The generation timestamp is part of the
+# hashed data, so regenerating later yields a different fingerprint.
+
+FINGERPRINT_NOTE = (
+    "Fingerprint is tamper-evidence against the original hash, "
+    "not a signature or proof of authenticity.")
+
+
+def _canonicalize(value):
+    """Normalize a JSON-shaped value so generation-time data and the
+    same data read back from a JSON file hash identically: dict keys
+    sorted (by the dump), integral floats become ints (80.0 == 80),
+    -0.0 becomes 0, Decimals become plain numbers. Non-finite
+    numbers raise ValueError instead of hashing a NaN."""
+    if isinstance(value, dict):
+        return {str(k): _canonicalize(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_canonicalize(v) for v in value]
+    if isinstance(value, bool) or value is None \
+            or isinstance(value, (str, int)):
+        return value
+    if isinstance(value, Decimal):
+        value = float(value)
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("non-finite number cannot be fingerprinted")
+        if value == int(value) and abs(value) < 1e15:
+            return int(value)
+        return value
+    return str(value)
+
+
+def canonical_fingerprint(data: dict) -> str:
+    """'sha256:<hex>' over the canonical JSON of `data`, with the
+    top-level fingerprint field itself excluded."""
+    body = {k: v for k, v in data.items() if k != "fingerprint"}
+    text = json.dumps(_canonicalize(body), ensure_ascii=False,
+                      sort_keys=True, separators=(",", ":"),
+                      allow_nan=False)
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def receipt_data(sessions: list[Session], mode: str = "client",
+                 client_name: str = "", project_name: str = "",
+                 rate: float | None = None, currency: str = "USD",
+                 billable_hours: float | None = None,
+                 prices: dict | None = None,
+                 period: str = "", issuer: str = "",
+                 reference: str = "",
+                 tax_rate: float | None = None,
+                 tax_label: str = "Tax",
+                 due_date: str = "",
+                 payment_terms_days: int | None = None,
+                 payment_instructions: str = "",
+                 sample: bool = False,
+                 generated: str = "") -> dict:
+    """The JSON receipt envelope; also the canonical data every
+    format's fingerprint is computed over, so one generation shows
+    the same fingerprint in md/html/json/csv."""
+    data: dict = {}
+    if sample:
+        data["sample"] = True
+        data["sample_notice"] = DEMO_NOTICE
+    data.update({
+        "title": project_name or "Coding agent work receipt",
+        "client": client_name,
+        "issuer": _clean_header(issuer),
+        "reference": _clean_header(reference),
+        "payment": _payment_due(due_date, payment_terms_days),
+        "payment_instructions":
+            _payment_instructions_text(payment_instructions),
+        "billing": (
+            {"kind": "billable",
+             "billable_hours": billable_hours,
+             "rate": rate, "currency": currency,
+             "amount": round(billable_hours * rate, 2),
+             "tax": _tax_breakdown(billable_hours * rate,
+                                   tax_rate, tax_label)}
+            if billable_hours is not None and rate else None),
+        "period": period,
+        "mode": mode,
+        "generated": generated or datetime.now().astimezone()
+                     .strftime("%Y-%m-%d %H:%M"),
+        "sessions": [session_to_dict(s, mode, prices)
+                     for s in sessions],
+    })
+    data["fingerprint"] = canonical_fingerprint(data)
+    return data
+
+
+def verify_receipt_data(data) -> tuple[int, str]:
+    """(exit_code, message) for a parsed JSON receipt/digest."""
+    if not isinstance(data, dict):
+        return 2, ("not a ProofTab JSON receipt/digest "
+                   "(top level is not an object)")
+    fp = data.get("fingerprint")
+    if fp is None:
+        return 2, ("no fingerprint field — this file predates "
+                   "fingerprints (or is not a ProofTab receipt), "
+                   "so there is nothing to verify against")
+    if not isinstance(fp, str) or not re.fullmatch(
+            r"sha256:[0-9a-f]{64}", fp):
+        return 2, f"malformed fingerprint field: {fp!r}"
+    try:
+        actual = canonical_fingerprint(data)
+    except (ValueError, TypeError) as exc:
+        return 2, f"cannot fingerprint this file's contents: {exc}"
+    if actual == fp:
+        return 0, (f"OK: fingerprint matches ({fp}). The data is "
+                   "unchanged since that hash was computed; a "
+                   "fingerprint is tamper-evidence, not a "
+                   "signature or proof of authenticity.")
+    return 2, (f"MISMATCH: file claims {fp} but its contents hash "
+               f"to {actual}. The data was changed after the "
+               "fingerprint was computed (or the fingerprint was "
+               "copied from another receipt).")
+
+
 def render_markdown(sessions: list[Session], mode: str = "client",
                     client_name: str = "", project_name: str = "",
                     rate: float | None = None, currency: str = "USD",
@@ -1469,9 +1595,24 @@ def render_markdown(sessions: list[Session], mode: str = "client",
                     due_date: str = "",
                     payment_terms_days: int | None = None,
                     payment_instructions: str = "",
-                    sample: bool = False) -> str:
+                    sample: bool = False,
+                    generated: str = "",
+                    fingerprint: str = "") -> str:
     client = mode == "client"
     clean = (lambda t: redact(t, emails=client))
+    generated = generated or datetime.now().astimezone() \
+        .strftime("%Y-%m-%d %H:%M")
+    if not fingerprint:
+        fingerprint = receipt_data(
+            sessions, mode=mode, client_name=client_name,
+            project_name=project_name, rate=rate, currency=currency,
+            billable_hours=billable_hours, prices=prices,
+            period=period, issuer=issuer, reference=reference,
+            tax_rate=tax_rate, tax_label=tax_label,
+            due_date=due_date,
+            payment_terms_days=payment_terms_days,
+            payment_instructions=payment_instructions,
+            sample=sample, generated=generated)["fingerprint"]
     out: list[str] = []
     title = project_name or "Coding agent work receipt"
     out.append(f"# {title}")
@@ -1494,7 +1635,7 @@ def render_markdown(sessions: list[Session], mode: str = "client",
         out.append(f"{_due_text(payment)}  ")
     if period:
         out.append(f"Period: **{period}**  ")
-    out.append(f"Generated: {datetime.now().astimezone().strftime('%Y-%m-%d %H:%M')}  ")
+    out.append(f"Generated: {generated}  ")
     out.append(f"Sessions covered: **{len(sessions)}**")
     out.append("")
 
@@ -1617,6 +1758,9 @@ def render_markdown(sessions: list[Session], mode: str = "client",
     out.append("Generated locally from agent session transcripts. "
                "Secrets and email addresses are redacted"
                + (" in client mode." if client else " (emails kept in internal mode)."))
+    out.append(f"Fingerprint: `{fingerprint}`  ")
+    out.append(FINGERPRINT_NOTE + " Verify a JSON copy with "
+               "`prooftab verify receipt.json`.")
     out.append("")
     return "\n".join(out)
 
@@ -1699,13 +1843,27 @@ def render_html(sessions: list[Session], mode: str = "client",
                 due_date: str = "",
                 payment_terms_days: int | None = None,
                 payment_instructions: str = "",
-                sample: bool = False) -> str:
+                sample: bool = False,
+                generated: str = "",
+                fingerprint: str = "") -> str:
     """Printable, self-contained HTML receipt (no external assets)."""
     client = mode == "client"
     clean = (lambda t: redact(t, emails=client))
     esc = lambda t: html.escape(str(t), quote=True)  # noqa: E731
     title = project_name or "Coding agent work receipt"
-    generated = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
+    generated = generated or datetime.now().astimezone() \
+        .strftime("%Y-%m-%d %H:%M")
+    if not fingerprint:
+        fingerprint = receipt_data(
+            sessions, mode=mode, client_name=client_name,
+            project_name=project_name, rate=rate, currency=currency,
+            billable_hours=billable_hours, prices=prices,
+            period=period, issuer=issuer, reference=reference,
+            tax_rate=tax_rate, tax_label=tax_label,
+            due_date=due_date,
+            payment_terms_days=payment_terms_days,
+            payment_instructions=payment_instructions,
+            sample=sample, generated=generated)["fingerprint"]
 
     total_files: Counter = Counter()
     total_usage: Counter = Counter()
@@ -1890,6 +2048,11 @@ def render_html(sessions: list[Session], mode: str = "client",
                " \u00b7 Secrets and email addresses "
                + ("redacted in client mode" if client else "redacted (emails kept in internal mode)")
                + " \u00b7 No external assets \u00b7 Prints cleanly to PDF</div>")
+    out.append('<div class="sign">Fingerprint <code>'
+               + esc(fingerprint) + "</code><br>"
+               + esc(FINGERPRINT_NOTE)
+               + " Verify a JSON copy with "
+               "<code>prooftab verify receipt.json</code>.</div>")
     out.append("</div></main></body></html>")
     return "\n".join(out) + "\n"
 
@@ -1904,7 +2067,22 @@ def render_csv(sessions: list[Session],
                due_date: str = "",
                payment_terms_days: int | None = None,
                payment_instructions: str = "",
-               sample: bool = False) -> str:
+               sample: bool = False,
+               mode: str = "client", client_name: str = "",
+               project_name: str = "", period: str = "",
+               generated: str = "",
+               fingerprint: str = "") -> str:
+    if not fingerprint:
+        fingerprint = receipt_data(
+            sessions, mode=mode, client_name=client_name,
+            project_name=project_name, rate=rate, currency=currency,
+            billable_hours=billable_hours, prices=prices,
+            period=period, issuer=issuer, reference=reference,
+            tax_rate=tax_rate, tax_label=tax_label,
+            due_date=due_date,
+            payment_terms_days=payment_terms_days,
+            payment_instructions=payment_instructions,
+            sample=sample, generated=generated)["fingerprint"]
     tax = (_tax_breakdown(billable_hours * rate, tax_rate, tax_label)
            if billable_hours is not None and rate else None)
     payment = _payment_due(due_date, payment_terms_days)
@@ -1919,7 +2097,7 @@ def render_csv(sessions: list[Session],
                 "tax_label", "tax_rate_percent", "billable_subtotal",
                 "tax_amount", "total_due", "total_currency",
                 "payment_due_date", "payment_terms_days",
-                "payment_instructions", "sample"])
+                "payment_instructions", "sample", "fingerprint"])
     for s in sessions:
         cost = estimate_cost(s.usage_by_model, prices)
         w.writerow([
@@ -1950,6 +2128,7 @@ def render_csv(sessions: list[Session],
             payment["terms_days"] is not None else "",
             _payment_instructions_text(payment_instructions),
             "true" if sample else "false",
+            fingerprint,
         ])
     return buf.getvalue()
 
@@ -2193,7 +2372,7 @@ def build_digest(sessions: list[Session], start: date, end: date,
                  "tax": None}
         footnote = ("Agent wall-clock time is not billable time; it is "
                     "shown for reference only.")
-    return {
+    digest = {
         "title": project_name or "Weekly digest",
         "client": client_name,
         "issuer": _clean_header(issuer),
@@ -2216,6 +2395,8 @@ def build_digest(sessions: list[Session], start: date, end: date,
         "undated_sessions_excluded": undated,
         "footnote": footnote,
     }
+    digest["fingerprint"] = canonical_fingerprint(digest)
+    return digest
 
 
 def _value_line(digest: dict) -> str:
@@ -2349,6 +2530,10 @@ def render_digest_markdown(digest: dict) -> str:
         out.append(f"{digest['undated_sessions_excluded']} session(s) "
                    "without timestamps could not be placed in a period "
                    "and were excluded.")
+    fp = digest.get("fingerprint") or canonical_fingerprint(digest)
+    out.append(f"Fingerprint: `{fp}`  ")
+    out.append(FINGERPRINT_NOTE + " Verify a JSON copy with "
+               "`prooftab verify digest.json`.")
     out.append("")
     return "\n".join(out)
 
@@ -2505,6 +2690,11 @@ def render_digest_html(digest: dict) -> str:
                + ("redacted in client mode" if client
                   else "redacted (emails kept in internal mode)")
                + " · No external assets · Prints cleanly to PDF</div>")
+    fp = digest.get("fingerprint") or canonical_fingerprint(digest)
+    out.append('<div class="sign">Fingerprint <code>' + esc(fp)
+               + "</code><br>" + esc(FINGERPRINT_NOTE)
+               + " Verify a JSON copy with "
+               "<code>prooftab verify digest.json</code>.</div>")
     out.append("</div></main></body></html>")
     return "\n".join(out) + "\n"
 
@@ -2926,32 +3116,24 @@ def render_demo(fmt: str = "md") -> str:
                   period="Synthetic demo — no real sessions read",
                   issuer="Sample Freelancer (fictional)",
                   reference="SAMPLE-0000 — NOT AN INVOICE")
+    # One data envelope for every format, so the fingerprint is
+    # the same whichever format a given generation is rendered in.
+    data = receipt_data(sessions, sample=True, **common)
+    stamp = dict(generated=data["generated"],
+                 fingerprint=data["fingerprint"])
     if fmt == "json":
-        return json.dumps({
-            "sample": True,
-            "sample_notice": DEMO_NOTICE,
-            "title": common["project_name"],
-            "client": common["client_name"],
-            "issuer": common["issuer"],
-            "reference": common["reference"],
-            "payment": None,
-            "payment_instructions": "",
-            "billing": None,
-            "period": common["period"],
-            "mode": "client",
-            "generated": datetime.now().astimezone()
-                         .strftime("%Y-%m-%d %H:%M"),
-            "sessions": [session_to_dict(s, "client", None)
-                         for s in sessions],
-        }, ensure_ascii=False, indent=2)
+        return json.dumps(data, ensure_ascii=False, indent=2)
     if fmt == "html":
-        return render_html(sessions, sample=True, **common)
+        return render_html(sessions, sample=True, **common, **stamp)
     if fmt == "csv":
         return render_csv(sessions, issuer=common["issuer"],
                           reference=common["reference"],
                           rate=common["rate"],
-                          currency=common["currency"], sample=True)
-    return render_markdown(sessions, sample=True, **common)
+                          currency=common["currency"], sample=True,
+                          client_name=common["client_name"],
+                          project_name=common["project_name"],
+                          period=common["period"], **stamp)
+    return render_markdown(sessions, sample=True, **common, **stamp)
 
 
 def _emit(text: str) -> None:
@@ -2997,6 +3179,7 @@ def main(argv: list[str] | None = None) -> int:
                "  prooftab scan --month 2026-12 --profile acme\n"
                "  prooftab digest --week 2026-W52 --out digest.md\n"
                "  prooftab demo --format html --out demo.html\n"
+               "  prooftab verify receipt.json\n"
                "  prooftab list --source claude\n"
                "  prooftab doctor\n\n"
                "Receipts go to stdout (or --out); notes and errors go "
@@ -3196,7 +3379,39 @@ def main(argv: list[str] | None = None) -> int:
                           help="config file path (default "
                                "~/.prooftab.toml or $PROOFTAB_CONFIG)")
 
+    p_verify = sub.add_parser(
+        "verify", help="check a JSON receipt/digest fingerprint",
+        description="Recompute the SHA-256 fingerprint of a JSON "
+                    "receipt or digest and compare it with the "
+                    "fingerprint stored in the file. Exit 0 on a "
+                    "match, 2 on a mismatch, a missing/malformed "
+                    "fingerprint, or an unreadable file. A "
+                    "fingerprint is tamper-evidence against the "
+                    "original hash, not a signature or proof of "
+                    "authenticity: anyone can recompute a hash.")
+    p_verify.add_argument("path",
+                          help="JSON receipt/digest file to verify")
+
     args = ap.parse_args(argv)
+
+    if args.cmd == "verify":
+        path = Path(args.path).expanduser()
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            print(f"prooftab: cannot read {path}: "
+                  f"{exc.strerror or exc}", file=sys.stderr)
+            return 2
+        try:
+            data = json.loads(raw)
+        except ValueError as exc:
+            print(f"prooftab: {path} is not valid JSON: {exc}",
+                  file=sys.stderr)
+            return 2
+        code, message = verify_receipt_data(data)
+        print(f"prooftab verify: {message}",
+              file=sys.stdout if code == 0 else sys.stderr)
+        return code
 
     if args.cmd == "demo":
         text = render_demo(args.format)
@@ -3544,36 +3759,22 @@ def main(argv: list[str] | None = None) -> int:
     if args.git:
         attach_git_commits(sessions)
 
+    # One data envelope per generation: JSON prints it, the other
+    # formats show its fingerprint in the footer/CSV column, so all
+    # formats of this generation carry the same fingerprint.
+    data = receipt_data(
+        sessions, mode=args.mode, client_name=args.client,
+        project_name=args.project, rate=args.rate,
+        currency=args.currency, billable_hours=args.billable_hours,
+        prices=prices, period=period, issuer=args.issuer,
+        reference=args.reference, tax_rate=args.tax_rate,
+        tax_label=args.tax_label, due_date=args.due_date,
+        payment_terms_days=args.payment_terms_days,
+        payment_instructions=args.payment_instructions)
+    stamp = dict(generated=data["generated"],
+                 fingerprint=data["fingerprint"])
     if args.format == "json":
-        # Envelope (v0.12): header fields travel with the sessions so
-        # a JSON receipt can be matched to its client/invoice, like
-        # the md/html headers. Previously a bare session list.
-        text = json.dumps({
-            "title": args.project or "Coding agent work receipt",
-            "client": args.client,
-            "issuer": args.issuer,
-            "reference": args.reference,
-            "payment": _payment_due(args.due_date,
-                                    args.payment_terms_days),
-            "payment_instructions": _payment_instructions_text(
-                args.payment_instructions),
-            "billing": (
-                {"kind": "billable",
-                 "billable_hours": args.billable_hours,
-                 "rate": args.rate, "currency": args.currency,
-                 "amount": round(args.billable_hours * args.rate, 2),
-                 "tax": _tax_breakdown(
-                     args.billable_hours * args.rate,
-                     args.tax_rate, args.tax_label)}
-                if args.billable_hours is not None and args.rate
-                else None),
-            "period": period,
-            "mode": args.mode,
-            "generated": datetime.now().astimezone()
-                         .strftime("%Y-%m-%d %H:%M"),
-            "sessions": [session_to_dict(s, args.mode, prices)
-                         for s in sessions],
-        }, ensure_ascii=False, indent=2)
+        text = json.dumps(data, ensure_ascii=False, indent=2)
     elif args.format == "html":
         text = render_html(sessions, mode=args.mode, client_name=args.client,
                            project_name=args.project, rate=args.rate,
@@ -3588,7 +3789,7 @@ def main(argv: list[str] | None = None) -> int:
                            payment_terms_days=
                            args.payment_terms_days,
                            payment_instructions=
-                           args.payment_instructions)
+                           args.payment_instructions, **stamp)
     elif args.format == "csv":
         text = render_csv(sessions, prices, issuer=args.issuer,
                           reference=args.reference, rate=args.rate,
@@ -3600,7 +3801,10 @@ def main(argv: list[str] | None = None) -> int:
                           payment_terms_days=
                           args.payment_terms_days,
                           payment_instructions=
-                          args.payment_instructions)
+                          args.payment_instructions,
+                          mode=args.mode, client_name=args.client,
+                          project_name=args.project, period=period,
+                          **stamp)
     else:
         text = render_markdown(sessions, mode=args.mode, client_name=args.client,
                                project_name=args.project, rate=args.rate,
@@ -3615,7 +3819,7 @@ def main(argv: list[str] | None = None) -> int:
                                payment_terms_days=
                                args.payment_terms_days,
                                payment_instructions=
-                               args.payment_instructions)
+                               args.payment_instructions, **stamp)
 
     if args.out:
         note = f"({len(sessions)} session(s))"

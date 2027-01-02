@@ -4,6 +4,28 @@ All notable changes to ProofTab are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.18.0] - 2027-01-02
+
+### Added
+- Receipt fingerprint + `prooftab verify`: every receipt, digest
+  and demo output now carries `sha256:<hex>`, a SHA-256 over a
+  canonical JSON form of its data (sorted keys, stable separators,
+  numbers normalized so 80.0 and 80 hash the same, fingerprint
+  field itself excluded). One generation shows the same
+  fingerprint in every format: Markdown/HTML footer, top-level
+  `fingerprint` field in JSON, trailing `fingerprint` CSV column
+  (existing column order unchanged), digest md/html/json likewise.
+  `prooftab verify receipt.json` recomputes the hash and exits 0
+  on a match, 2 on a mismatch, a missing/malformed fingerprint
+  (pre-v0.18 receipts), invalid JSON or an unreadable file — never
+  a traceback. Honest wording everywhere: a fingerprint is
+  tamper-evidence against the original hash, not a signature or
+  proof of authenticity, since anyone can recompute a hash. The
+  generation timestamp is part of the hashed data, so regenerating
+  later yields a different fingerprint. Examples gallery
+  regenerated (footer fingerprint; the gallery test now normalizes
+  the run-dependent hash). 114 unit tests (4 new).
+
 ## [0.17.0] - 2027-01-02
 
 ### Added

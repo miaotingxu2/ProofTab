@@ -3,7 +3,7 @@
 Prepared for: **Acme Store**  
 Prepared by: **Dev Example**  
 Reference: **INV-2026-001**  
-Generated: 2026-12-29 10:29  
+Generated: 2027-01-02 14:39  
 Sessions covered: **2**
 
 ## Summary
@@ -63,4 +63,6 @@ Banner added and tests pass.
 
 ---
 Generated locally from agent session transcripts. Secrets and email addresses are redacted in client mode.
+Fingerprint: `sha256:09c9c800045e2c9cc4ce22c9cd52b1d56fb628d339b4830a90588e8ec1600e66`  
+Fingerprint is tamper-evidence against the original hash, not a signature or proof of authenticity. Verify a JSON copy with `prooftab verify receipt.json`.
 

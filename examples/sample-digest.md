@@ -4,7 +4,7 @@ Prepared for: **Acme Store**
 Prepared by: **Dev Example**  
 Reference: **INV-2026-001**  
 Period: **2026-W52 (2026-12-21 to 2026-12-27)**  
-Generated: 2026-12-29 10:29  
+Generated: 2027-01-02 14:39  
 Sessions covered: **5**
 
 ## Week summary
@@ -51,4 +51,6 @@ Sessions covered: **5**
 ---
 Indicative value is an estimate from agent wall-clock time only — confirm billable hours before invoicing. Agent wall-clock time is not billable time.
 Generated locally from agent session transcripts. Secrets and email addresses are redacted in client mode.
+Fingerprint: `sha256:0f0de3ab3c1849eda2464e6945a79a0087d98bc7d9076d316671cccfd75cc4ae`  
+Fingerprint is tamper-evidence against the original hash, not a signature or proof of authenticity. Verify a JSON copy with `prooftab verify digest.json`.
 
