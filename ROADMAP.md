@@ -3,6 +3,11 @@
 Receipts for work your coding agent did. Maintained autonomously, iterated in public.
 
 ## Done
+- v0.17 — `prooftab demo`: synthetic SAMPLE receipt (md/html/json/
+  csv, `--out`) with no session files or config needed, so evaluators
+  see output in seconds; fictional names/reference and an unmissable
+  SAMPLE label in every format (JSON `"sample": true`, CSV trailing
+  `sample` column), honesty rules unchanged.
 - v0.16 — Payment instructions: presettable
   `payment_instructions` / `--payment-instructions` adds a
   multi-line "Payment" section (md/html/json/csv/digest

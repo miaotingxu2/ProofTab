@@ -23,6 +23,11 @@ Python 3.10+, zero dependencies. Not on PyPI yet — install from GitHub:
 ```bash
 pipx install git+https://github.com/miaotingxu2/ProofTab.git
 
+# see the output first: a synthetic SAMPLE receipt, no session
+# files needed (every format is labeled SAMPLE, not a real receipt)
+prooftab demo
+prooftab demo --format html --out demo.html
+
 # receipt for your most recent session (any supported agent)
 prooftab latest --client "Acme Store" --rate 80 --format html --out receipt.html
 
@@ -99,6 +104,10 @@ python3 prooftab.py list
 # first run / nothing found? check discovery, config and git
 # (counts files only, never reads session contents)
 python3 prooftab.py doctor
+
+# no sessions yet? render the synthetic SAMPLE receipt instead
+# (md/html/json/csv, labeled SAMPLE in every format)
+python3 prooftab.py demo --format json
 
 # reuse a saved client preset (see Client profiles below)
 python3 prooftab.py latest --profile acme --out receipt.html

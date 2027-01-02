@@ -4,6 +4,24 @@ All notable changes to ProofTab are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.17.0] - 2027-01-02
+
+### Added
+- `prooftab demo`: renders a clearly labeled SAMPLE receipt from
+  synthetic sessions built into the tool, so a first-time evaluator
+  can see the output in seconds without any agent session files (or
+  config) on the machine. Supports `--format md|html|json|csv` and
+  `--out` like the receipt commands. Every name, session, file and
+  number is fictional (Sample Client, `SAMPLE-0000 — NOT AN
+  INVOICE`), and the sample label is unmissable in every format:
+  title and banner in Markdown/HTML, `"sample": true` plus a
+  `sample_notice` in JSON, and a trailing `sample` CSV column
+  (`true` for demo rows, `false` on real receipts; existing column
+  order unchanged). Honesty rules hold in the sample too: the rate
+  line is the indicative wall-clock estimate, billable hours are
+  never invented, and model cost is explicitly not estimated (no
+  bundled prices). 110 unit tests (3 new).
+
 ## [0.16.0] - 2027-01-02
 
 ### Added

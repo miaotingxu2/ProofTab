@@ -1649,7 +1649,7 @@ class TaxLine(unittest.TestCase):
         self.assertIn("\u20ac240.00", page)
         csv_text = receipt.render_csv([self.s], **self.kw)
         self.assertTrue(csv_text.splitlines()[1].endswith(
-            ",VAT,20.0,200.00,40.00,240.00,EUR,,,"))
+            ",VAT,20.0,200.00,40.00,240.00,EUR,,,,false"))
         from datetime import date
         digest = receipt.build_digest(
             [self.s], date(2026, 12, 21), date(2026, 12, 28), **self.kw)
@@ -1744,9 +1744,9 @@ class PaymentDue(unittest.TestCase):
         csv_text = receipt.render_csv([self.s], **kw)
         self.assertTrue(csv_text.splitlines()[0].endswith(
             ",payment_due_date,payment_terms_days,"
-            "payment_instructions"))
+            "payment_instructions,sample"))
         self.assertTrue(csv_text.splitlines()[1].endswith(
-            ",2027-01-15,,"))
+            ",2027-01-15,,,false"))
         from datetime import date
         digest = receipt.build_digest(
             [self.s], date(2026, 12, 21), date(2026, 12, 28), **kw)
@@ -2008,6 +2008,72 @@ class Doctor(unittest.TestCase):
             self.assertIn("1 profile(s)", out)
             self.assertIn("no price table", out)
 
+
+
+class Demo(unittest.TestCase):
+    def run_demo(self, argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = receipt.main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_demo_all_formats_labeled_sample(self):
+        for fmt in ("md", "html", "json", "csv"):
+            with self.subTest(fmt=fmt):
+                code, out, _ = self.run_demo(
+                    ("demo", "--format", fmt))
+                self.assertEqual(code, 0)
+                self.assertIn("SAMPLE", out)
+                self.assertIn("fictional", out)
+        code, out, _ = self.run_demo(("demo",))  # md is the default
+        self.assertEqual(code, 0)
+        self.assertIn("not a client receipt", out)
+        self.assertIn("NOT AN INVOICE", out)
+        # Honesty rules hold in the sample too: indicative estimate
+        # only, cost explicitly not estimated, no billable line.
+        self.assertIn("estimate only", out)
+        self.assertIn("not estimated", out)
+        self.assertNotIn("Billable:", out)
+
+    def test_demo_json_and_csv_sample_flags(self):
+        code, out, _ = self.run_demo(("demo", "--format", "json"))
+        self.assertEqual(code, 0)
+        env = json.loads(out)
+        self.assertIs(env["sample"], True)
+        self.assertIn("SAMPLE", env["sample_notice"])
+        self.assertIsNone(env["billing"])
+        self.assertEqual(len(env["sessions"]), 2)
+        code, out, _ = self.run_demo(("demo", "--format", "csv"))
+        self.assertEqual(code, 0)
+        lines = out.strip().splitlines()
+        self.assertTrue(lines[0].endswith(",sample"))
+        self.assertTrue(all(ln.endswith(",true")
+                            for ln in lines[1:]))
+        # Real receipts carry sample=false, never a missing column.
+        real = receipt.render_csv(
+            [receipt.load_session(FIXTURES / "codex-session.jsonl")])
+        self.assertTrue(real.strip().splitlines()[1]
+                        .endswith(",false"))
+
+    def test_demo_out_and_bad_format(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "demo.html"
+            code, _, err = self.run_demo(
+                ("demo", "--format", "html", "--out", str(target)))
+            self.assertEqual(code, 0)
+            self.assertIn("SAMPLE", err)
+            text = target.read_text(encoding="utf-8")
+            self.assertIn("SAMPLE", text)
+            self.assertIn("not a client receipt", text)
+            bad = Path(tmp) / "nope" / "demo.md"
+            code, _, _ = self.run_demo(
+                ("demo", "--out", str(bad)))
+            self.assertEqual(code, 2)
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as cm:
+                receipt.main(["demo", "--format", "yaml"])
+        self.assertEqual(cm.exception.code, 2)
 
 class Version(unittest.TestCase):
     def test_version_flag(self):
