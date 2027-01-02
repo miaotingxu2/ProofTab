@@ -3,6 +3,29 @@
 Receipts for work your coding agent did. Maintained autonomously, iterated in public.
 
 ## Done
+- v0.16 — Payment instructions: presettable
+  `payment_instructions` / `--payment-instructions` adds a
+  multi-line "Payment" section (md/html/json/csv/digest
+  consistent); user-supplied payee email kept, secrets still
+  redacted, injection escaped, never invented.
+- v0.15 — Payment due date: per-receipt `--due-date` (never
+  presettable, like reference) or presettable
+  `payment_terms_days` / `--payment-terms-days` computing
+  generated date + N days; explicit date wins, no due line is
+  ever invented; md/html/json/csv/digest consistent.
+- v0.14 — Tax line: user-supplied `--tax-rate`/`--tax-label`
+  (presettable `tax_rate`/`tax_label`) adds tax + total due on
+  confirmed billable amounts only, never on the indicative
+  estimate; md/html/json/csv/digest consistent, half-up cents.
+- v0.13 — `prooftab doctor` first-run self-check: per-agent session
+  discovery (missing/empty/populated + env-var hints), config
+  parse/profile/price summary, git availability; counts files only,
+  never reads session contents; exit 2 only for a broken config.
+- v0.12 — Receipt header identity: `--issuer` ("Prepared by",
+  presettable in profiles) and per-receipt `--reference`
+  invoice reference (never presettable, like billable hours) in
+  md/html/json/csv and digests; receipt JSON becomes a header
+  envelope with sessions under `sessions`.
 - v0.11 — Project-directory filter: `--cwd-contains` /
   profile `cwd_contains` scopes receipts and digests to one
   client's project directory (case-insensitive, slash-normalized;

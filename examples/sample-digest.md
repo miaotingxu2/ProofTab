@@ -1,8 +1,10 @@
 # Shop fixes
 
 Prepared for: **Acme Store**  
+Prepared by: **Dev Example**  
+Reference: **INV-2026-001**  
 Period: **2026-W52 (2026-12-21 to 2026-12-27)**  
-Generated: 2026-12-27 19:49  
+Generated: 2026-12-29 10:29  
 Sessions covered: **5**
 
 ## Week summary

@@ -4,6 +4,93 @@ All notable changes to ProofTab are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.16.0] - 2027-01-02
+
+### Added
+- Payment instructions: `--payment-instructions "Bank transfer…"`
+  adds a "Payment" section (multi-line text, line breaks kept) to
+  Markdown and HTML receipts and digests, a top-level
+  `payment_instructions` field in JSON, and a trailing
+  `payment_instructions` CSV column (existing column order
+  unchanged). Presettable once per client as
+  `payment_instructions` in a profile or `[defaults]`; an explicit
+  flag wins. The text is written by you for the client, so an email
+  in it (e.g. a PayPal address) is kept even in client mode, while
+  secrets are still redacted like everywhere else. Markdown/HTML
+  injection from pasted lines is escaped, blank-line runs collapse,
+  and values over 1000 characters (or an explicitly empty flag)
+  fail with exit 2. `prooftab profiles` shows the setting as
+  `(set)` instead of printing it. With nothing set there is no
+  Payment section — instructions are never invented. 107 unit
+  tests (3 new).
+
+## [0.15.0] - 2027-01-01
+
+### Added
+- Payment due date: `--due-date 2027-01-15` puts a "Payment due"
+  line in the header of Markdown, HTML, JSON (new `payment` object
+  in the receipt envelope), CSV (trailing `payment_due_date`/
+  `payment_terms_days` columns) and digests. Like `--reference` it
+  belongs to one receipt and is rejected in a profile; instead
+  preset the terms once as `payment_terms_days = 14` in a profile
+  or `[defaults]` (or pass `--payment-terms-days 14`) and the due
+  date is computed as the generated date plus that many days,
+  shown as "Payment due: YYYY-MM-DD (14 days)". An explicit
+  `--due-date` wins over preset terms, and terms are never shown
+  beside a date they did not produce. With neither set there is no
+  due line — a due date is never invented. Terms must be a whole
+  number of days from 0 to 365 and the date must be real
+  (exit 2 otherwise). 104 unit tests (3 new).
+
+## [0.14.0] - 2027-01-01
+
+### Added
+- Tax line on confirmed billable amounts: `--tax-rate 20
+  --tax-label VAT` adds the tax amount and a "Total due" line to
+  Markdown, HTML, JSON (new `billing` object in the receipt
+  envelope), CSV (trailing `tax_label`/`tax_rate_percent`/
+  `billable_subtotal`/`tax_amount`/`total_due`/`total_currency`
+  columns) and digests (`value.tax`). Presettable per client as
+  `tax_rate`/`tax_label` in a profile or `[defaults]`; flags win.
+  The rate is always user-supplied — never bundled or guessed —
+  and tax is computed only on explicitly confirmed
+  `--billable-hours`, never on the indicative wall-clock estimate,
+  so an estimate cannot dress up as an invoice total. Money rounds
+  half-up to cents. Rates must be a percent above 0 and at most
+  100; labels are single-line, at most 50 characters (exit 2
+  otherwise). 101 unit tests (3 new).
+
+## [0.13.0] - 2026-12-29
+
+### Added
+- `prooftab doctor`: first-run self-check showing, per agent,
+  whether the session folder is missing/empty/populated (with the
+  env var to set when it is missing), whether the config parses
+  (profile count, price-table summary), and whether git is on PATH
+  for commit sections. It counts files only and never reads session
+  contents, so its output is safe to paste into a bug report.
+  Finding nothing exits 0; only a broken config exits 2.
+
+## [0.12.0] - 2026-12-29
+
+### Added
+- Receipt header identity: `--issuer "Name"` adds a "Prepared by"
+  line (presettable as `issuer` in a profile or `[defaults]`, flag
+  wins) and `--reference INV-2026-001` adds the receipt/invoice
+  reference so a receipt can be matched to its invoice. Reference
+  identifies one receipt, so — like billable hours — it cannot be
+  preset in a profile and is rejected there with a clear message.
+  Both appear in Markdown, HTML, JSON and CSV receipts and in
+  digests; whitespace is collapsed to one line, empty or
+  over-200-character values fail with exit 2.
+
+### Changed
+- Receipt JSON is now an envelope — `title`, `client`, `issuer`,
+  `reference`, `period`, `mode`, `generated`, plus the previous
+  per-session objects under `sessions` — instead of a bare session
+  list, so header fields travel with the data. CSV gains trailing
+  `issuer`/`reference` columns (existing column order unchanged).
+
 ## [0.11.0] - 2026-12-28
 
 ### Added

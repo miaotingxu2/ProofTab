@@ -96,6 +96,10 @@ python3 prooftab.py latest --client "Acme Store" --rate 80 \
 # see what session files exist
 python3 prooftab.py list
 
+# first run / nothing found? check discovery, config and git
+# (counts files only, never reads session contents)
+python3 prooftab.py doctor
+
 # reuse a saved client preset (see Client profiles below)
 python3 prooftab.py latest --profile acme --out receipt.html
 ```
@@ -112,21 +116,40 @@ format = "html"
 
 [profiles.acme]
 client = "Acme Store"
+issuer = "Your Name"
 project = "Shop fixes"
 rate = 80
 cwd_contains = "shop-api"
+tax_rate = 20
+tax_label = "VAT"
+payment_terms_days = 14
+payment_instructions = "Bank transfer — IBAN on file, quote the reference"
 ```
 
 Then `prooftab latest --profile acme`. Explicit flags override the
 profile, which overrides `[defaults]`. `prooftab profiles` lists what is
 defined; `--config PATH` (or `$PROOFTAB_CONFIG`) uses another file.
 Billable hours cannot be preset on purpose — confirm them per receipt
-with `--billable-hours`. `cwd_contains` scopes the profile to one
+with `--billable-hours`. The same goes for `--reference INV-2026-001`,
+the receipt/invoice reference shown in the header: it identifies one
+receipt, so it is set per receipt and rejected in a profile. Your own
+name (`issuer`, "Prepared by") presets fine, in a profile or
+`[defaults]`. Header fields appear in Markdown, HTML, JSON and CSV
+output alike. `cwd_contains` scopes the profile to one
 project directory: only sessions recorded under a directory containing
 that text (case-insensitive) reach the receipt or digest, so another
 client's work cannot leak in; `--cwd-contains TEXT` does the same
 without a profile, and sessions with no recorded directory never
-match a filter.
+match a filter. Payment terms preset the same way
+(`payment_terms_days = 14`): the header then shows "Payment due"
+as the generated date plus that many days. A specific
+`--due-date 2027-01-15` belongs to one receipt, so it cannot be
+preset, and it wins over preset terms when given. How to pay
+presets the same way (`payment_instructions`, multi-line text is
+kept): receipts and digests gain a "Payment" section. That text is
+yours for the client, so an email in it is kept even in client
+mode, while secrets are still redacted; `prooftab profiles` shows
+it only as `(set)`.
 
 ## Cost estimation (your prices, never ours)
 
@@ -178,10 +201,15 @@ table above; use `--source codex|claude|gemini|aider` on
 |---|---|
 | `--mode client\|internal` | Client mode (default) redacts emails and trims detail; internal keeps emails and full detail (secrets redacted in both) |
 | `--client "Name"` | Adds a "Prepared for" header |
+| `--issuer "Name"` | Adds a "Prepared by" header (presettable as `issuer` in a profile) |
+| `--reference INV-2026-001` | Receipt/invoice reference in the header (per receipt; cannot be preset) |
 | `--project "Title"` | Report title |
 | `--rate 80 --currency USD` | Adds an indicative value line from agent wall-clock time |
 | `--billable-hours 2.5` | Confirmed billable hours; replaces the estimate |
-| `--format md\|html\|json\|csv` | Output format (`html` = printable client receipt; `digest` takes md/html/json) |
+| `--tax-rate 20 --tax-label VAT` | Tax percent + label on the confirmed billable amount, with a Total due line (presettable as `tax_rate`/`tax_label`; never applied to the indicative estimate) |
+| `--due-date 2027-01-15` / `--payment-terms-days 14` | "Payment due" header line: explicit date per receipt (cannot be preset), or generated date + N days (presettable as `payment_terms_days`); explicit date wins |
+| `--payment-instructions "Bank transfer…"` | "Payment" section with how to pay (multi-line; presettable as `payment_instructions`; payee email kept, secrets still redacted) |
+| `--format md\|html\|json\|csv` | Output format (`html` = printable client receipt; receipt JSON is an envelope with header fields plus a `sessions` list; `digest` takes md/html/json) |
 | `--days N` / `--week 2026-W52` | `digest` window: last N local days (default 7) or one ISO week |
 | `--since YYYY-MM-DD [--until YYYY-MM-DD]` | `scan`/`digest` explicit inclusive date range; period is stated on the receipt |
 | `--month YYYY-MM` | `scan`/`digest` whole calendar month (invoicing period shortcut) |

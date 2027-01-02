@@ -23,14 +23,16 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
-VERSION = "0.11.0"
+VERSION = "0.16.0"
 __version__ = VERSION
 
 # ---------------------------------------------------------------- redaction
@@ -883,7 +885,10 @@ def load_session(path: Path) -> Session:
 
 # ---------------------------------------------------------------- discovery
 
-def session_roots(source: str) -> list[Path]:
+def candidate_roots(source: str) -> list[Path]:
+    """Every folder ProofTab would look in for `source`, existing or
+    not — `doctor` shows the missing ones so a wrong env var or a
+    never-run agent is visible instead of silently empty."""
     roots: list[Path] = []
     home = Path.home()
     if source in ("codex", "all"):
@@ -908,7 +913,11 @@ def session_roots(source: str) -> list[Path]:
         env_file = os.environ.get("AIDER_CHAT_HISTORY_FILE")
         if env_file:
             roots.append(Path(env_file).expanduser().parent)
-    return [r for r in roots if r.is_dir()]
+    return roots
+
+
+def session_roots(source: str) -> list[Path]:
+    return [r for r in candidate_roots(source) if r.is_dir()]
 
 
 def discover(source: str = "all", days: int | None = None) -> list[Path]:
@@ -1112,6 +1121,13 @@ _NO_PRICE_NOTE = ("No user-supplied price table configured, so model "
                   "cost is not estimated; token counts above are as "
                   "recorded. Add a [prices] table to ~/.prooftab.toml "
                   "to enable estimates.")
+
+
+def _clean_header(value: str) -> str:
+    """Header fields (issuer/reference) are one line on the receipt:
+    collapse whitespace so a pasted newline cannot inject extra
+    Markdown/HTML structure into the header."""
+    return " ".join(str(value or "").split())
 
 
 def validate_prices(config: dict) -> dict | None:
@@ -1359,12 +1375,100 @@ def session_to_dict(s: Session, mode: str = "client",
     }
 
 
+def _tax_breakdown(subtotal: float, tax_rate: float | None,
+                   tax_label: str = "Tax") -> dict | None:
+    """User-supplied tax (VAT/GST/...) on a confirmed billable amount.
+
+    The rate is never bundled or guessed, and tax is only computed on
+    explicitly confirmed billable hours — never on the indicative
+    wall-clock estimate, which must not look like an invoice total.
+    Money is rounded half-up to cents via Decimal so 2.675-style
+    float artifacts do not leak onto a receipt.
+    """
+    if tax_rate is None:
+        return None
+    cent = Decimal("0.01")
+    sub = Decimal(str(subtotal)).quantize(cent, rounding=ROUND_HALF_UP)
+    tax = (sub * Decimal(str(tax_rate)) / Decimal(100)).quantize(
+        cent, rounding=ROUND_HALF_UP)
+    return {"label": _clean_header(tax_label) or "Tax",
+            "rate_percent": float(tax_rate),
+            "subtotal": float(sub), "tax_amount": float(tax),
+            "total_due": float(sub + tax)}
+
+
+def _payment_due(due_date: str = "",
+                 payment_terms_days: int | None = None,
+                 today: date | None = None) -> dict | None:
+    """Payment due info: an explicit per-receipt due date wins over
+    preset terms (generated date + N days). Never invented: with
+    neither set there is no due line. Raises ValueError on a
+    malformed explicit date."""
+    if due_date:
+        parsed = date.fromisoformat(due_date.strip())
+        # Explicit date wins outright; terms are not shown beside a
+        # date they did not produce.
+        return {"due_date": parsed.isoformat(), "terms_days": None}
+    if payment_terms_days is not None:
+        base = today or datetime.now().astimezone().date()
+        return {"due_date": (base + timedelta(
+                    days=payment_terms_days)).isoformat(),
+                "terms_days": payment_terms_days}
+    return None
+
+
+def _due_text(payment: dict | None) -> str:
+    if not payment:
+        return ""
+    terms = payment.get("terms_days")
+    suffix = (f" ({terms} day{'s' if terms != 1 else ''})"
+              if terms is not None else "")
+    return f"Payment due: {payment['due_date']}{suffix}"
+
+
+def _clean_instructions(value: str) -> str:
+    """Payment instructions keep their line breaks (bank details are
+    multi-line), but blank-line runs collapse and edges trim."""
+    lines = [ln.rstrip() for ln in
+             str(value or "").replace("\r\n", "\n")
+             .replace("\r", "\n").split("\n")]
+    out: list[str] = []
+    for ln in lines:
+        if ln.strip():
+            out.append(ln.strip())
+        elif out and out[-1]:
+            out.append("")
+    while out and not out[-1]:
+        out.pop()
+    return "\n".join(out)
+
+
+def _payment_instructions_text(value: str) -> str:
+    """Instructions are written by the user for the client, so an
+    email in them (e.g. a PayPal address) is kept even in client
+    mode; secrets are still redacted like everywhere else."""
+    return redact(_clean_instructions(value), emails=False)
+
+
+def _instructions_md_lines(text: str) -> list[str]:
+    # Escape a leading Markdown marker so a pasted line cannot
+    # inject a heading/list/quote into the receipt structure.
+    return [re.sub(r"^([#>\-*+])", r"\\\1", ln) + "  "
+            if ln else "" for ln in text.split("\n")]
+
+
 def render_markdown(sessions: list[Session], mode: str = "client",
                     client_name: str = "", project_name: str = "",
                     rate: float | None = None, currency: str = "USD",
                     billable_hours: float | None = None,
                     prices: dict | None = None,
-                    period: str = "") -> str:
+                    period: str = "", issuer: str = "",
+                    reference: str = "",
+                    tax_rate: float | None = None,
+                    tax_label: str = "Tax",
+                    due_date: str = "",
+                    payment_terms_days: int | None = None,
+                    payment_instructions: str = "") -> str:
     client = mode == "client"
     clean = (lambda t: redact(t, emails=client))
     out: list[str] = []
@@ -1373,6 +1477,13 @@ def render_markdown(sessions: list[Session], mode: str = "client",
     out.append("")
     if client_name:
         out.append(f"Prepared for: **{client_name}**  ")
+    if _clean_header(issuer):
+        out.append(f"Prepared by: **{_clean_header(issuer)}**  ")
+    if _clean_header(reference):
+        out.append(f"Reference: **{_clean_header(reference)}**  ")
+    payment = _payment_due(due_date, payment_terms_days)
+    if payment:
+        out.append(f"{_due_text(payment)}  ")
     if period:
         out.append(f"Period: **{period}**  ")
     out.append(f"Generated: {datetime.now().astimezone().strftime('%Y-%m-%d %H:%M')}  ")
@@ -1411,6 +1522,12 @@ def render_markdown(sessions: list[Session], mode: str = "client",
     if billable_hours is not None and rate:
         out.append(f"- Billable: **{billable_hours:g} h × {rate:g} {currency} "
                    f"= {billable_hours * rate:,.2f} {currency}**")
+        tax = _tax_breakdown(billable_hours * rate, tax_rate, tax_label)
+        if tax:
+            out.append(f"- {tax['label']} ({tax['rate_percent']:g}%): "
+                       f"**{tax['tax_amount']:,.2f} {currency}**")
+            out.append(f"- Total due: **{tax['total_due']:,.2f} "
+                       f"{currency}**")
     elif rate and total_seconds:
         hours = total_seconds / 3600
         out.append(f"- Indicative value at {rate:g} {currency}/h of agent "
@@ -1477,6 +1594,12 @@ def render_markdown(sessions: list[Session], mode: str = "client",
                 out.append(f"- {_short(clean(e), 200)}")
             out.append("")
 
+    instructions = _payment_instructions_text(payment_instructions)
+    if instructions:
+        out.append("## Payment")
+        out.append("")
+        out.extend(_instructions_md_lines(instructions))
+        out.append("")
     out.append("---")
     if all_commits:
         out.append(_GIT_NOTE)
@@ -1558,7 +1681,13 @@ def render_html(sessions: list[Session], mode: str = "client",
                 rate: float | None = None, currency: str = "USD",
                 billable_hours: float | None = None,
                 prices: dict | None = None,
-                period: str = "") -> str:
+                period: str = "", issuer: str = "",
+                reference: str = "",
+                tax_rate: float | None = None,
+                tax_label: str = "Tax",
+                due_date: str = "",
+                payment_terms_days: int | None = None,
+                payment_instructions: str = "") -> str:
     """Printable, self-contained HTML receipt (no external assets)."""
     client = mode == "client"
     clean = (lambda t: redact(t, emails=client))
@@ -1579,7 +1708,16 @@ def render_html(sessions: list[Session], mode: str = "client",
     failed = [c for c in tests if c.exit_code not in (0, None)]
 
     cost = estimate_cost(_merge_usage_by_model(sessions), prices)
-    if billable_hours is not None and rate:
+    tax = (_tax_breakdown(billable_hours * rate, tax_rate, tax_label)
+           if billable_hours is not None and rate else None)
+    if tax:
+        value = _fmt_money(tax["total_due"], currency)
+        value_label = (f"Total due incl. {tax['label']} "
+                       f"{tax['rate_percent']:g}% "
+                       f"({billable_hours:g} h \u00d7 {rate:g} "
+                       f"{currency}/h + {tax['tax_amount']:,.2f} "
+                       f"{currency} tax)")
+    elif billable_hours is not None and rate:
         value, value_label = _fmt_money(billable_hours * rate, currency), \
             f"Billable {billable_hours:g} h \u00d7 {rate:g} {currency}/h"
     elif rate and total_seconds:
@@ -1598,6 +1736,15 @@ def render_html(sessions: list[Session], mode: str = "client",
     meta_bits = []
     if client_name:
         meta_bits.append(f"Prepared for <b>{esc(client_name)}</b>")
+    if _clean_header(issuer):
+        meta_bits.append(
+            f"Prepared by <b>{esc(_clean_header(issuer))}</b>")
+    if _clean_header(reference):
+        meta_bits.append(
+            f"Reference <b>{esc(_clean_header(reference))}</b>")
+    payment = _payment_due(due_date, payment_terms_days)
+    if payment:
+        meta_bits.append(esc(_due_text(payment)))
     if period:
         meta_bits.append(f"Period <b>{esc(period)}</b>")
     meta_bits.append(f"Generated {esc(generated)}")
@@ -1704,6 +1851,13 @@ def render_html(sessions: list[Session], mode: str = "client",
                        f'<div class="v">{errs}</div></div>')
         out.append("</section>")
 
+    instructions = _payment_instructions_text(payment_instructions)
+    if instructions:
+        out.append("<h2>Payment</h2>")
+        out.append('<section class="session"><div class="v">'
+                   + "<br>".join(esc(ln) if ln else ""
+                                 for ln in instructions.split("\n"))
+                   + "</div></section>")
     if rate and billable_hours is None:
         out.append('<div class="foot">* Estimate only \u2014 confirm billable hours '
                    "before invoicing. Agent wall-clock time is not billable time.</div>")
@@ -1720,7 +1874,18 @@ def render_html(sessions: list[Session], mode: str = "client",
 
 
 def render_csv(sessions: list[Session],
-               prices: dict | None = None) -> str:
+               prices: dict | None = None, issuer: str = "",
+               reference: str = "",
+               rate: float | None = None, currency: str = "USD",
+               billable_hours: float | None = None,
+               tax_rate: float | None = None,
+               tax_label: str = "Tax",
+               due_date: str = "",
+               payment_terms_days: int | None = None,
+               payment_instructions: str = "") -> str:
+    tax = (_tax_breakdown(billable_hours * rate, tax_rate, tax_label)
+           if billable_hours is not None and rate else None)
+    payment = _payment_due(due_date, payment_terms_days)
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["source", "session_id", "started", "ended", "duration_min",
@@ -1728,7 +1893,11 @@ def render_csv(sessions: list[Session],
                 "commands", "test_runs", "input_tokens", "output_tokens",
                 "git_commits", "git_insertions", "git_deletions",
                 "estimated_cost", "cost_currency", "cost_complete",
-                "unpriced_models"])
+                "unpriced_models", "issuer", "reference",
+                "tax_label", "tax_rate_percent", "billable_subtotal",
+                "tax_amount", "total_due", "total_currency",
+                "payment_due_date", "payment_terms_days",
+                "payment_instructions"])
     for s in sessions:
         cost = estimate_cost(s.usage_by_model, prices)
         w.writerow([
@@ -1747,6 +1916,17 @@ def render_csv(sessions: list[Session],
             cost["currency"] or "",
             str(cost["complete"]).lower() if cost["models"] else "",
             ";".join(cost["unpriced_models"]),
+            _clean_header(issuer), _clean_header(reference),
+            tax["label"] if tax else "",
+            tax["rate_percent"] if tax else "",
+            f"{tax['subtotal']:.2f}" if tax else "",
+            f"{tax['tax_amount']:.2f}" if tax else "",
+            f"{tax['total_due']:.2f}" if tax else "",
+            currency if tax else "",
+            payment["due_date"] if payment else "",
+            payment["terms_days"] if payment and
+            payment["terms_days"] is not None else "",
+            _payment_instructions_text(payment_instructions),
         ])
     return buf.getvalue()
 
@@ -1912,7 +2092,13 @@ def build_digest(sessions: list[Session], start: date, end: date,
                  rate: float | None = None, currency: str = "USD",
                  billable_hours: float | None = None,
                  git: bool = True,
-                 prices: dict | None = None) -> dict:
+                 prices: dict | None = None, issuer: str = "",
+                 reference: str = "",
+                 tax_rate: float | None = None,
+                 tax_label: str = "Tax",
+                 due_date: str = "",
+                 payment_terms_days: int | None = None,
+                 payment_instructions: str = "") -> dict:
     """Group sessions by local calendar day inside [start, end)."""
     by_day: dict[date, list[dict]] = {}
     undated = 0
@@ -1963,7 +2149,9 @@ def build_digest(sessions: list[Session], start: date, end: date,
     if billable_hours is not None and rate:
         value = {"kind": "billable", "amount": round(billable_hours * rate, 2),
                  "currency": currency, "rate": rate,
-                 "billable_hours": billable_hours}
+                 "billable_hours": billable_hours,
+                 "tax": _tax_breakdown(billable_hours * rate,
+                                       tax_rate, tax_label)}
         footnote = ("Billable hours above were confirmed explicitly for "
                     "this digest; agent wall-clock time is not billable "
                     "time and is shown for reference only.")
@@ -1971,19 +2159,25 @@ def build_digest(sessions: list[Session], start: date, end: date,
         value = {"kind": "indicative",
                  "amount": round(totals["agent_seconds"] / 3600 * rate, 2),
                  "currency": currency, "rate": rate,
-                 "billable_hours": None}
+                 "billable_hours": None, "tax": None}
         footnote = ("Indicative value is an estimate from agent "
                     "wall-clock time only — confirm billable hours "
                     "before invoicing. Agent wall-clock time is not "
                     "billable time.")
     else:
         value = {"kind": "none", "amount": None, "currency": currency,
-                 "rate": rate, "billable_hours": billable_hours}
+                 "rate": rate, "billable_hours": billable_hours,
+                 "tax": None}
         footnote = ("Agent wall-clock time is not billable time; it is "
                     "shown for reference only.")
     return {
         "title": project_name or "Weekly digest",
         "client": client_name,
+        "issuer": _clean_header(issuer),
+        "reference": _clean_header(reference),
+        "payment": _payment_due(due_date, payment_terms_days),
+        "payment_instructions":
+            _payment_instructions_text(payment_instructions),
         "mode": mode,
         "period": {"start": start.isoformat(),
                    "end": (end - timedelta(days=1)).isoformat(),
@@ -2004,9 +2198,16 @@ def build_digest(sessions: list[Session], start: date, end: date,
 def _value_line(digest: dict) -> str:
     v = digest["value"]
     if v["kind"] == "billable":
-        return (f"Billable (confirmed): {v['billable_hours']:g} h × "
+        line = (f"Billable (confirmed): {v['billable_hours']:g} h × "
                 f"{v['rate']:g} {v['currency']} = "
                 f"{v['amount']:,.2f} {v['currency']}")
+        tax = v.get("tax")
+        if tax:
+            line += (f"; {tax['label']} ({tax['rate_percent']:g}%): "
+                     f"{tax['tax_amount']:,.2f} {v['currency']}; "
+                     f"Total due: {tax['total_due']:,.2f} "
+                     f"{v['currency']}")
+        return line
     if v["kind"] == "indicative":
         return (f"Indicative value at {v['rate']:g} {v['currency']}/h of "
                 f"agent wall-clock time: {v['amount']:,.2f} "
@@ -2020,6 +2221,12 @@ def render_digest_markdown(digest: dict) -> str:
     out = [f"# {digest['title']}", ""]
     if digest["client"]:
         out.append(f"Prepared for: **{digest['client']}**  ")
+    if digest.get("issuer"):
+        out.append(f"Prepared by: **{digest['issuer']}**  ")
+    if digest.get("reference"):
+        out.append(f"Reference: **{digest['reference']}**  ")
+    if digest.get("payment"):
+        out.append(f"{_due_text(digest['payment'])}  ")
     out.append(f"Period: **{digest['period']['label']}**  ")
     out.append(f"Generated: {digest['generated']}  ")
     out.append(f"Sessions covered: **{t['sessions']}**")
@@ -2101,6 +2308,12 @@ def render_digest_markdown(digest: dict) -> str:
         for c in digest["git_commits"]:
             out.append(f"- {_commit_line(c, digest['mode'])}")
         out.append("")
+    if digest.get("payment_instructions"):
+        out.append("## Payment")
+        out.append("")
+        out.extend(_instructions_md_lines(
+            digest["payment_instructions"]))
+        out.append("")
     out.append("---")
     if digest.get("git_note"):
         out.append(digest["git_note"])
@@ -2123,7 +2336,15 @@ def render_digest_html(digest: dict) -> str:
     esc = lambda t: html.escape(str(t), quote=True)  # noqa: E731
     t = digest["totals"]
     v = digest["value"]
-    if v["kind"] in ("billable", "indicative"):
+    if v["kind"] == "billable" and v.get("tax"):
+        tax = v["tax"]
+        value = _fmt_money(tax["total_due"], v["currency"])
+        value_label = (f"Total due incl. {tax['label']} "
+                       f"{tax['rate_percent']:g}% "
+                       f"({v['billable_hours']:g} h × {v['rate']:g} "
+                       f"{v['currency']}/h + {tax['tax_amount']:,.2f} "
+                       f"{v['currency']} tax)")
+    elif v["kind"] in ("billable", "indicative"):
         value = _fmt_money(v["amount"], v["currency"])
         value_label = (f"Billable {v['billable_hours']:g} h × "
                        f"{v['rate']:g} {v['currency']}/h (confirmed)"
@@ -2143,6 +2364,13 @@ def render_digest_html(digest: dict) -> str:
     meta_bits = []
     if digest["client"]:
         meta_bits.append(f"Prepared for <b>{esc(digest['client'])}</b>")
+    if digest.get("issuer"):
+        meta_bits.append(f"Prepared by <b>{esc(digest['issuer'])}</b>")
+    if digest.get("reference"):
+        meta_bits.append(
+            f"Reference <b>{esc(digest['reference'])}</b>")
+    if digest.get("payment"):
+        meta_bits.append(esc(_due_text(digest["payment"])))
     meta_bits.append(f"Period <b>{esc(digest['period']['label'])}</b>")
     meta_bits.append(f"Sessions covered: <b>{t['sessions']}</b>")
     tests_label = "Test runs"
@@ -2237,6 +2465,13 @@ def render_digest_html(digest: dict) -> str:
                 f'file(s), +{c["insertions"]}/-{c["deletions"]})'
                 "</div></div>")
         out.append("</section>")
+    if digest.get("payment_instructions"):
+        out.append("<h2>Payment</h2>")
+        out.append('<section class="session"><div class="v">'
+                   + "<br>".join(
+                       esc(ln) if ln else "" for ln in
+                       digest["payment_instructions"].split("\n"))
+                   + "</div></section>")
     if digest.get("git_note"):
         out.append(f'<div class="foot">{esc(digest["git_note"])}</div>')
     if (t.get("cost") or {}).get("configured") and t["cost"]["models"]:
@@ -2290,8 +2525,10 @@ def filter_sessions_by_cwd(sessions: list[Session],
 # [defaults]. Billable hours are deliberately NOT a profile setting:
 # they are confirmed per receipt, never preset.
 
-_PROFILE_KEYS = ("client", "project", "rate", "currency", "mode", "format",
-                 "git", "cwd_contains")
+_PROFILE_KEYS = ("client", "project", "issuer", "rate", "currency",
+                 "mode", "format", "git", "cwd_contains",
+                 "tax_rate", "tax_label", "payment_terms_days",
+                 "payment_instructions")
 _PROFILE_MODES = ("client", "internal")
 _PROFILE_FORMATS = ("md", "html", "json", "csv")
 
@@ -2410,6 +2647,16 @@ def _validate_profile(name: str, values) -> dict:
             raise ConfigError(
                 f"[{name}] billable hours cannot be preset in a profile; "
                 "confirm them per receipt with --billable-hours")
+        if key in ("due_date", "due-date"):
+            raise ConfigError(
+                f"[{name}] due_date cannot be preset in a profile; "
+                "it belongs to one receipt, set it per receipt "
+                "with --due-date (or preset payment_terms_days)")
+        if key == "reference":
+            raise ConfigError(
+                f"[{name}] reference cannot be preset in a profile; "
+                "it identifies one receipt, set it per receipt "
+                "with --reference")
         if key not in _PROFILE_KEYS:
             raise ConfigError(
                 f"[{name}] unknown setting {key!r}; allowed: "
@@ -2419,6 +2666,20 @@ def _validate_profile(name: str, values) -> dict:
                     or not math.isfinite(value) or value <= 0:
                 raise ConfigError(f"[{name}] rate must be a positive number")
             out[key] = float(value)
+        elif key == "tax_rate":
+            if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                    or not math.isfinite(value) or not 0 < value <= 100:
+                raise ConfigError(
+                    f"[{name}] tax_rate must be a percent above 0 "
+                    "and at most 100 (e.g. 20 for 20%)")
+            out[key] = float(value)
+        elif key == "payment_terms_days":
+            if isinstance(value, bool) or not isinstance(value, int) \
+                    or not 0 <= value <= 365:
+                raise ConfigError(
+                    f"[{name}] payment_terms_days must be a whole "
+                    "number of days from 0 to 365 (e.g. 14)")
+            out[key] = value
         elif key == "mode":
             if value not in _PROFILE_MODES:
                 raise ConfigError(f"[{name}] mode must be one of "
@@ -2433,11 +2694,27 @@ def _validate_profile(name: str, values) -> dict:
             if not isinstance(value, bool):
                 raise ConfigError(f"[{name}] git must be true or false")
             out[key] = value
-        else:  # client / project / currency: non-empty strings
+        else:  # client / project / issuer / currency: non-empty strings
             if not isinstance(value, str) or not value.strip():
                 raise ConfigError(f"[{name}] {key} must be a non-empty string")
-            out[key] = value.strip().upper() if key == "currency" \
-                else value.strip()
+            if key == "payment_instructions":
+                cleaned = _clean_instructions(value)
+                if len(cleaned) > 1000:
+                    raise ConfigError(
+                        f"[{name}] payment_instructions must be "
+                        "at most 1000 characters")
+                out[key] = cleaned
+            elif key in ("issuer", "tax_label"):
+                cleaned = _clean_header(value)
+                limit = 200 if key == "issuer" else 50
+                if len(cleaned) > limit:
+                    raise ConfigError(
+                        f"[{name}] {key} must be at most {limit} "
+                        "characters")
+                out[key] = cleaned
+            else:
+                out[key] = value.strip().upper() if key == "currency" \
+                    else value.strip()
     return out
 
 
@@ -2469,6 +2746,85 @@ def resolve_settings(config: dict, profile_name: str | None) -> dict:
                               f"available: {known}")
         settings.update(profiles[profile_name])
     return settings
+
+
+# -------------------------------------------------------------------- doctor
+
+_AGENT_LABELS = (("codex", "Codex", "set $CODEX_HOME if Codex keeps "
+                   "sessions elsewhere"),
+                  ("claude", "Claude Code", "set $CLAUDE_CONFIG_DIR if "
+                   "Claude Code uses a non-default config folder"),
+                  ("gemini", "Gemini CLI", "set $GEMINI_CLI_HOME if "
+                   "Gemini CLI uses a non-default home"),
+                  ("aider", "Aider", "run ProofTab inside the repo, or "
+                   "set $AIDER_CHAT_HISTORY_FILE"))
+
+
+def doctor_report(config_arg: str | None = None) -> tuple[str, int]:
+    """First-run self-check: where sessions would be found, whether
+    the config parses, and whether git is available for commit
+    sections. Counts files only — session contents are never read,
+    so the report is safe to paste into a bug report. Exit 2 only
+    for a broken config; finding nothing is a normal result (0)."""
+    lines = [f"prooftab {VERSION} (python "
+             f"{sys.version_info.major}.{sys.version_info.minor}."
+             f"{sys.version_info.micro})"]
+    total = 0
+    for source, label, hint in _AGENT_LABELS:
+        roots = candidate_roots(source)
+        try:
+            files = discover(source)
+        except OSError:
+            files = []
+        total += len(files)
+        if files:
+            newest = datetime.fromtimestamp(
+                files[0].stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+            lines.append(f"[ok]      {label}: {len(files)} session "
+                         f"file(s), newest {newest}")
+        elif any(r.is_dir() for r in roots):
+            lines.append(f"[empty]   {label}: folder exists but no "
+                         f"session files yet ({roots[0]})")
+        else:
+            lines.append(f"[missing] {label}: no session folder "
+                         f"found (looked in "
+                         f"{', '.join(str(r) for r in roots)}); {hint}")
+    cfg_path = (Path(config_arg).expanduser() if config_arg
+                else default_config_path())
+    code = 0
+    try:
+        config = load_config(Path(config_arg).expanduser()
+                             if config_arg else None)
+        _validate_top_level(config)
+        profiles = list_profiles(config)
+        _validate_profile("defaults", config.get("defaults") or {})
+        prices = validate_prices(config)
+    except ConfigError as exc:
+        lines.append(f"[error]   config {cfg_path}: {exc}")
+        code = 2
+    else:
+        if cfg_path.is_file():
+            bits = [f"{len(profiles)} profile(s)"]
+            bits.append(f"prices: {len(prices['models'])} model "
+                        f"pattern(s) ({prices['currency']})" if prices
+                        else "no price table (costs not estimated)")
+            lines.append(f"[ok]      config {cfg_path}: "
+                         + ", ".join(bits))
+        else:
+            lines.append(f"[--]      config {cfg_path}: not present "
+                         "(optional; needed for profiles/prices)")
+    git = shutil.which("git")
+    lines.append(f"[ok]      git: {git} (commit sections enabled)"
+                 if git else
+                 "[--]      git: not found on PATH (commit sections "
+                 "will be omitted; receipts still work)")
+    lines.append(f"{total} session file(s) discoverable in total. "
+                 "Doctor counts files only; it never reads session "
+                 "contents.")
+    if total == 0 and code == 0:
+        lines.append("Nothing found yet: run one of the supported "
+                     "agents once, then try `prooftab latest`.")
+    return "\n".join(lines), code
 
 
 # ----------------------------------------------------------------------- CLI
@@ -2515,7 +2871,8 @@ def main(argv: list[str] | None = None) -> int:
                "  prooftab scan --days 7 --format csv\n"
                "  prooftab scan --month 2026-12 --profile acme\n"
                "  prooftab digest --week 2026-W52 --out digest.md\n"
-               "  prooftab list --source claude\n\n"
+               "  prooftab list --source claude\n"
+               "  prooftab doctor\n\n"
                "Receipts go to stdout (or --out); notes and errors go "
                "to stderr.\n"
                "Exit codes: 0 success (including \"nothing found\"), "
@@ -2547,6 +2904,13 @@ def main(argv: list[str] | None = None) -> int:
                             "(default); internal keeps more detail, "
                             "secrets still redacted")
         p.add_argument("--client", default=None, help="client name for the header")
+        p.add_argument("--issuer", default=None,
+                       help="who prepared this receipt, for the header "
+                            "(presettable as issuer in a profile)")
+        p.add_argument("--reference", default=None, metavar="TEXT",
+                       help="receipt/invoice reference for the header, "
+                            "e.g. INV-2026-001 (per receipt; cannot "
+                            "be preset in a profile)")
         p.add_argument("--project", default=None, help="report title / project name")
         p.add_argument("--rate", type=float, default=None,
                        help="hourly rate for the indicative value line "
@@ -2558,6 +2922,32 @@ def main(argv: list[str] | None = None) -> int:
                        help="confirmed billable hours, confirmed per "
                             "receipt (positive number; overrides the "
                             "estimate, never preset in a profile)")
+        p.add_argument("--tax-rate", type=float, default=None,
+                       metavar="PERCENT",
+                       help="tax percent added to the confirmed "
+                            "billable amount, e.g. 20 for 20%% "
+                            "(presettable as tax_rate in a profile; "
+                            "never applied to the indicative estimate)")
+        p.add_argument("--tax-label", default=None, metavar="TEXT",
+                       help="name for the tax line, e.g. VAT or GST "
+                            "(default Tax; presettable as tax_label)")
+        p.add_argument("--due-date", default=None, metavar="YYYY-MM-DD",
+                       help="payment due date for this receipt "
+                            "(per receipt; cannot be preset in a "
+                            "profile)")
+        p.add_argument("--payment-terms-days", type=int, default=None,
+                       metavar="DAYS",
+                       help="payment terms: due date is the "
+                            "generated date plus this many days "
+                            "(0-365; presettable as "
+                            "payment_terms_days in a profile; an "
+                            "explicit --due-date wins)")
+        p.add_argument("--payment-instructions", default=None,
+                       metavar="TEXT",
+                       help="how to pay, shown in a Payment section "
+                            "(multi-line text; presettable as "
+                            "payment_instructions in a profile; "
+                            "secrets still redacted)")
         p.add_argument("--cwd-contains", default=None, metavar="TEXT",
                        help="only sessions whose project directory "
                             "contains TEXT (case-insensitive); keeps "
@@ -2653,7 +3043,24 @@ def main(argv: list[str] | None = None) -> int:
                             help="config file path (default "
                                  "~/.prooftab.toml or $PROOFTAB_CONFIG)")
 
+    p_doctor = sub.add_parser(
+        "doctor", help="check session discovery, config and git",
+        description="First-run self-check: where each agent's "
+                    "sessions would be found (and how many files "
+                    "exist), whether the config parses, and whether "
+                    "git is available. Counts files only; session "
+                    "contents are never read. Exit 2 only for a "
+                    "broken config.")
+    p_doctor.add_argument("--config", default=None,
+                          help="config file path (default "
+                               "~/.prooftab.toml or $PROOFTAB_CONFIG)")
+
     args = ap.parse_args(argv)
+
+    if args.cmd == "doctor":
+        text, code = doctor_report(args.config)
+        _emit(text)
+        return code
 
     if args.cmd == "profiles":
         try:
@@ -2672,12 +3079,17 @@ def main(argv: list[str] | None = None) -> int:
                   f"{prices['currency']} per 1M tokens "
                   f"({', '.join(sorted(prices['models']))})")
         if defaults:
-            bits = ", ".join(f"{k}={v:g}" if isinstance(v, float) else f"{k}={v}" for k, v in sorted(defaults.items()))
+            bits = ", ".join(
+                f"{k}=(set)" if k == "payment_instructions"
+                else f"{k}={v:g}" if isinstance(v, float)
+                else f"{k}={v}"
+                for k, v in sorted(defaults.items()))
             print(f"defaults: {bits}")
         if not profiles:
             print("No profiles defined. Create ~/.prooftab.toml with e.g.:\n\n"
                   "  [profiles.acme]\n"
                   '  client = "Acme Store"\n'
+                  '  issuer = "Your Name"\n'
                   '  project = "Shop fixes"\n'
                   "  rate = 80\n"
                   '  cwd_contains = "shop-api"\n'
@@ -2685,7 +3097,11 @@ def main(argv: list[str] | None = None) -> int:
                   "then run: prooftab latest --profile acme")
             return 0
         for name, values in profiles.items():
-            bits = ", ".join(f"{k}={v:g}" if isinstance(v, float) else f"{k}={v}" for k, v in sorted(values.items()))
+            bits = ", ".join(
+                f"{k}=(set)" if k == "payment_instructions"
+                else f"{k}={v:g}" if isinstance(v, float)
+                else f"{k}={v}"
+                for k, v in sorted(values.items()))
             print(f"{name}: {bits}" if bits else f"{name}: (empty)")
         return 0
 
@@ -2702,7 +3118,10 @@ def main(argv: list[str] | None = None) -> int:
         for key, builtin in (("format", "md"), ("mode", "client"),
                              ("client", ""), ("project", ""),
                              ("rate", None), ("currency", "USD"),
-                             ("git", True), ("cwd_contains", "")):
+                             ("git", True), ("cwd_contains", ""),
+                             ("tax_rate", None), ("tax_label", "Tax"),
+                             ("payment_terms_days", None),
+                             ("payment_instructions", "")):
             if getattr(args, key) is None:
                 setattr(args, key, settings.get(key, builtin))
         # Same rules the config validator applies to profiles, now
@@ -2725,6 +3144,69 @@ def main(argv: list[str] | None = None) -> int:
                 for a in _argv):
             print("prooftab: --cwd-contains must be non-empty text",
                   file=sys.stderr)
+            return 2
+        for flag in ("issuer", "reference"):
+            raw = getattr(args, flag)
+            if raw is not None and not _clean_header(raw):
+                print(f"prooftab: --{flag} must be non-empty text",
+                      file=sys.stderr)
+                return 2
+            cleaned = _clean_header(raw or "")
+            if raw is None and flag == "issuer":
+                cleaned = settings.get("issuer", "")
+            if len(cleaned) > 200:
+                print(f"prooftab: --{flag} must be at most "
+                      "200 characters", file=sys.stderr)
+                return 2
+            setattr(args, flag, cleaned)
+        if args.tax_rate is not None and (
+                not math.isfinite(args.tax_rate)
+                or not 0 < args.tax_rate <= 100):
+            print("prooftab: --tax-rate must be a percent above 0 "
+                  "and at most 100 (e.g. 20 for 20%)",
+                  file=sys.stderr)
+            return 2
+        args.tax_label = _clean_header(str(args.tax_label or ""))
+        if not args.tax_label or len(args.tax_label) > 50:
+            print("prooftab: --tax-label must be non-empty text of "
+                  "at most 50 characters", file=sys.stderr)
+            return 2
+        if args.payment_terms_days is not None and not \
+                0 <= args.payment_terms_days <= 365:
+            print("prooftab: --payment-terms-days must be a whole "
+                  "number of days from 0 to 365", file=sys.stderr)
+            return 2
+        if args.due_date is not None and not str(args.due_date).strip():
+            print("prooftab: --due-date must be a real date "
+                  "as YYYY-MM-DD", file=sys.stderr)
+            return 2
+        args.due_date = str(args.due_date or "").strip()
+        if args.due_date:
+            try:
+                args.due_date = date.fromisoformat(
+                    args.due_date).isoformat()
+            except ValueError:
+                print("prooftab: --due-date must be a real date "
+                      "as YYYY-MM-DD", file=sys.stderr)
+                return 2
+        if args.payment_instructions is not None and not \
+                _clean_instructions(
+                    str(args.payment_instructions)):
+            # An explicitly passed empty flag is a mistake, not a
+            # way to clear a preset; but the resolved value may be
+            # the empty built-in when nothing was set anywhere.
+            _argv = argv if argv is not None else sys.argv[1:]
+            if any(a == "--payment-instructions" or
+                   a.startswith("--payment-instructions=")
+                   for a in _argv):
+                print("prooftab: --payment-instructions must be "
+                      "non-empty text", file=sys.stderr)
+                return 2
+        args.payment_instructions = _clean_instructions(
+            str(args.payment_instructions or ""))
+        if len(args.payment_instructions) > 1000:
+            print("prooftab: --payment-instructions must be at "
+                  "most 1000 characters", file=sys.stderr)
             return 2
         args.currency = str(args.currency).strip().upper()
         if not args.currency:
@@ -2799,7 +3281,16 @@ def main(argv: list[str] | None = None) -> int:
                               project_name=args.project, rate=args.rate,
                               currency=args.currency,
                               billable_hours=args.billable_hours,
-                              git=args.git, prices=prices)
+                              git=args.git, prices=prices,
+                              issuer=args.issuer,
+                              reference=args.reference,
+                              tax_rate=args.tax_rate,
+                              tax_label=args.tax_label,
+                              due_date=args.due_date,
+                              payment_terms_days=
+                              args.payment_terms_days,
+                              payment_instructions=
+                              args.payment_instructions)
         if args.format == "json":
             text = json.dumps(digest, ensure_ascii=False, indent=2)
         elif args.format == "html":
@@ -2904,23 +3395,77 @@ def main(argv: list[str] | None = None) -> int:
         attach_git_commits(sessions)
 
     if args.format == "json":
-        text = json.dumps(
-            [session_to_dict(s, args.mode, prices) for s in sessions],
-            ensure_ascii=False, indent=2)
+        # Envelope (v0.12): header fields travel with the sessions so
+        # a JSON receipt can be matched to its client/invoice, like
+        # the md/html headers. Previously a bare session list.
+        text = json.dumps({
+            "title": args.project or "Coding agent work receipt",
+            "client": args.client,
+            "issuer": args.issuer,
+            "reference": args.reference,
+            "payment": _payment_due(args.due_date,
+                                    args.payment_terms_days),
+            "payment_instructions": _payment_instructions_text(
+                args.payment_instructions),
+            "billing": (
+                {"kind": "billable",
+                 "billable_hours": args.billable_hours,
+                 "rate": args.rate, "currency": args.currency,
+                 "amount": round(args.billable_hours * args.rate, 2),
+                 "tax": _tax_breakdown(
+                     args.billable_hours * args.rate,
+                     args.tax_rate, args.tax_label)}
+                if args.billable_hours is not None and args.rate
+                else None),
+            "period": period,
+            "mode": args.mode,
+            "generated": datetime.now().astimezone()
+                         .strftime("%Y-%m-%d %H:%M"),
+            "sessions": [session_to_dict(s, args.mode, prices)
+                         for s in sessions],
+        }, ensure_ascii=False, indent=2)
     elif args.format == "html":
         text = render_html(sessions, mode=args.mode, client_name=args.client,
                            project_name=args.project, rate=args.rate,
                            currency=args.currency,
                            billable_hours=args.billable_hours,
-                           prices=prices, period=period)
+                           prices=prices, period=period,
+                           issuer=args.issuer,
+                           reference=args.reference,
+                           tax_rate=args.tax_rate,
+                           tax_label=args.tax_label,
+                           due_date=args.due_date,
+                           payment_terms_days=
+                           args.payment_terms_days,
+                           payment_instructions=
+                           args.payment_instructions)
     elif args.format == "csv":
-        text = render_csv(sessions, prices)
+        text = render_csv(sessions, prices, issuer=args.issuer,
+                          reference=args.reference, rate=args.rate,
+                          currency=args.currency,
+                          billable_hours=args.billable_hours,
+                          tax_rate=args.tax_rate,
+                          tax_label=args.tax_label,
+                          due_date=args.due_date,
+                          payment_terms_days=
+                          args.payment_terms_days,
+                          payment_instructions=
+                          args.payment_instructions)
     else:
         text = render_markdown(sessions, mode=args.mode, client_name=args.client,
                                project_name=args.project, rate=args.rate,
                                currency=args.currency,
                                billable_hours=args.billable_hours,
-                               prices=prices, period=period)
+                               prices=prices, period=period,
+                               issuer=args.issuer,
+                               reference=args.reference,
+                               tax_rate=args.tax_rate,
+                               tax_label=args.tax_label,
+                               due_date=args.due_date,
+                               payment_terms_days=
+                               args.payment_terms_days,
+                               payment_instructions=
+                               args.payment_instructions)
 
     if args.out:
         note = f"({len(sessions)} session(s))"

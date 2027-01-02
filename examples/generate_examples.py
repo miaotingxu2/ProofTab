@@ -26,7 +26,8 @@ ROOT = HERE.parent
 FIXTURES = ROOT / "tests" / "fixtures"
 PROOFTAB = ROOT / "prooftab.py"
 
-BASE = ["--client", "Acme Store", "--project", "Shop fixes",
+BASE = ["--client", "Acme Store", "--issuer", "Dev Example",
+        "--reference", "INV-2026-001", "--project", "Shop fixes",
         "--rate", "80"]
 
 

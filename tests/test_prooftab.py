@@ -823,7 +823,7 @@ output = 2
                      "--config", str(cfg), "--format", "json"])
             self.assertEqual(code, 0)
             data = json.loads(out.getvalue())
-            self.assertEqual(data[0]["cost"]["total"], 0.175)
+            self.assertEqual(data["sessions"][0]["cost"]["total"], 0.175)
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 code = receipt.main(["profiles", "--config", str(cfg)])
@@ -1534,6 +1534,479 @@ class CwdFilter(unittest.TestCase):
             code = receipt.main(["file", fixture,
                                  "--cwd-contains", " "])
         self.assertEqual(code, 2)
+
+
+class IssuerReference(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.s = receipt.load_session(FIXTURES / "codex-session.jsonl")
+
+    def test_header_in_md_html_csv_and_digest(self):
+        kw = {"issuer": "Dev Example", "reference": "INV-2026-001"}
+        md = receipt.render_markdown([self.s], client_name="Acme", **kw)
+        self.assertIn("Prepared by: **Dev Example**", md)
+        self.assertIn("Reference: **INV-2026-001**", md)
+        page = receipt.render_html([self.s], client_name="Acme", **kw)
+        self.assertIn("Prepared by <b>Dev Example</b>", page)
+        self.assertIn("Reference <b>INV-2026-001</b>", page)
+        csv_text = receipt.render_csv([self.s], **kw)
+        self.assertIn(",issuer,reference,tax_label", csv_text.splitlines()[0])
+        self.assertIn(",Dev Example,INV-2026-001,,,,,,",
+                      csv_text.splitlines()[1])
+        from datetime import date
+        digest = receipt.build_digest(
+            [self.s], date(2026, 12, 21), date(2026, 12, 28), **kw)
+        self.assertEqual(digest["issuer"], "Dev Example")
+        self.assertEqual(digest["reference"], "INV-2026-001")
+        self.assertIn("Reference: **INV-2026-001**",
+                      receipt.render_digest_markdown(digest))
+        self.assertIn("Reference <b>INV-2026-001</b>",
+                      receipt.render_digest_html(digest))
+        # omitted by default: no empty header lines
+        self.assertNotIn("Prepared by", receipt.render_markdown([self.s]))
+        self.assertNotIn("Reference", receipt.render_html([self.s]))
+
+    def test_header_escaped_and_single_line(self):
+        evil = '<img onerror="x">\n# Injected'
+        page = receipt.render_html([self.s], issuer=evil,
+                                   reference="INV\n-1")
+        self.assertNotIn("<img onerror", page)
+        self.assertIn("&lt;img", page)
+        md = receipt.render_markdown([self.s], issuer=evil)
+        self.assertNotIn("\n# Injected", md)
+        self.assertIn("Prepared by: **<img", md)
+
+    def test_cli_json_envelope_and_validation(self):
+        fixture = str(FIXTURES / "codex-session.jsonl")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = receipt.main(
+                ["file", fixture, "--no-git", "--format", "json",
+                 "--client", "Acme", "--issuer", "Dev Example",
+                 "--reference", "INV-2026-001"])
+        self.assertEqual(code, 0)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["client"], "Acme")
+        self.assertEqual(data["issuer"], "Dev Example")
+        self.assertEqual(data["reference"], "INV-2026-001")
+        self.assertEqual(len(data["sessions"]), 1)
+        self.assertEqual(data["sessions"][0]["source"], "codex")
+        for argv in (["file", fixture, "--issuer", "  "],
+                     ["file", fixture, "--reference", ""],
+                     ["file", fixture, "--reference", "x" * 201]):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(receipt.main(argv), 2, argv)
+            self.assertIn("prooftab:", err.getvalue())
+
+    def test_profile_issuer_preset_reference_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "cfg.toml"
+            cfg.write_text('[profiles.acme]\nclient = "Acme"\n'
+                           'issuer = "Dev Example"\n',
+                           encoding="utf-8")
+            fixture = str(FIXTURES / "codex-session.jsonl")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = receipt.main(
+                    ["file", fixture, "--no-git", "--config", str(cfg),
+                     "--profile", "acme"])
+            self.assertEqual(code, 0)
+            self.assertIn("Prepared by: **Dev Example**", out.getvalue())
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = receipt.main(
+                    ["file", fixture, "--no-git", "--config", str(cfg),
+                     "--profile", "acme", "--issuer", "Other Dev"])
+            self.assertEqual(code, 0)
+            self.assertIn("Prepared by: **Other Dev**", out.getvalue())
+            self.assertNotIn("Dev Example", out.getvalue())
+            # reference identifies one receipt: never presettable
+            cfg.write_text('[profiles.acme]\nreference = "INV-1"\n',
+                           encoding="utf-8")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = receipt.main(
+                    ["file", fixture, "--config", str(cfg),
+                     "--profile", "acme"])
+            self.assertEqual(code, 2)
+            self.assertIn("cannot be preset", err.getvalue())
+
+
+class TaxLine(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.s = receipt.load_session(FIXTURES / "codex-session.jsonl")
+        cls.kw = {"rate": 80, "currency": "EUR", "billable_hours": 2.5,
+                  "tax_rate": 20, "tax_label": "VAT"}
+
+    def test_tax_in_md_html_csv_json_and_digest(self):
+        md = receipt.render_markdown([self.s], **self.kw)
+        self.assertIn("- VAT (20%): **40.00 EUR**", md)
+        self.assertIn("- Total due: **240.00 EUR**", md)
+        page = receipt.render_html([self.s], **self.kw)
+        self.assertIn("Total due incl. VAT 20%", page)
+        self.assertIn("\u20ac240.00", page)
+        csv_text = receipt.render_csv([self.s], **self.kw)
+        self.assertTrue(csv_text.splitlines()[1].endswith(
+            ",VAT,20.0,200.00,40.00,240.00,EUR,,,"))
+        from datetime import date
+        digest = receipt.build_digest(
+            [self.s], date(2026, 12, 21), date(2026, 12, 28), **self.kw)
+        self.assertEqual(digest["value"]["tax"]["total_due"], 240.0)
+        self.assertIn("Total due: 240.00 EUR",
+                      receipt.render_digest_markdown(digest))
+        self.assertIn("Total due incl. VAT 20%",
+                      receipt.render_digest_html(digest))
+        # CLI JSON envelope carries the billing breakdown
+        fixture = str(FIXTURES / "codex-session.jsonl")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = receipt.main(
+                ["file", fixture, "--no-git", "--format", "json",
+                 "--rate", "80", "--currency", "EUR",
+                 "--billable-hours", "2.5", "--tax-rate", "20",
+                 "--tax-label", "VAT"])
+        self.assertEqual(code, 0)
+        billing = json.loads(out.getvalue())["billing"]
+        self.assertEqual(billing["amount"], 200.0)
+        self.assertEqual(billing["tax"]["tax_amount"], 40.0)
+        self.assertEqual(billing["tax"]["total_due"], 240.0)
+
+    def test_tax_never_on_indicative_estimate_and_rounding(self):
+        # No confirmed billable hours: tax must not dress the
+        # wall-clock estimate up as an invoice total.
+        md = receipt.render_markdown(
+            [self.s], rate=80, tax_rate=20, tax_label="VAT")
+        self.assertIn("Indicative value", md)
+        self.assertNotIn("Total due", md)
+        self.assertNotIn("VAT", md)
+        # Half-up cent rounding, not float/banker's artifacts.
+        tax = receipt._tax_breakdown(10.005, 10, "Tax")
+        self.assertEqual(tax["subtotal"], 10.01)
+        self.assertEqual(tax["tax_amount"], 1.0)
+        self.assertEqual(tax["total_due"], 11.01)
+        self.assertIsNone(receipt._tax_breakdown(100, None))
+
+    def test_tax_profile_preset_and_validation(self):
+        fixture = str(FIXTURES / "codex-session.jsonl")
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "cfg.toml"
+            cfg.write_text('[profiles.acme]\nrate = 80\n'
+                           'currency = "EUR"\ntax_rate = 20\n'
+                           'tax_label = "VAT"\n', encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = receipt.main(
+                    ["file", fixture, "--no-git", "--config", str(cfg),
+                     "--profile", "acme", "--billable-hours", "2.5"])
+            self.assertEqual(code, 0)
+            self.assertIn("- Total due: **240.00 EUR**", out.getvalue())
+            # flag overrides profile
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = receipt.main(
+                    ["file", fixture, "--no-git", "--config", str(cfg),
+                     "--profile", "acme", "--billable-hours", "2.5",
+                     "--tax-rate", "10", "--tax-label", "GST"])
+            self.assertEqual(code, 0)
+            self.assertIn("- GST (10%): **20.00 EUR**", out.getvalue())
+            cfg.write_text('[profiles.acme]\ntax_rate = 120\n',
+                           encoding="utf-8")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(receipt.main(
+                    ["file", fixture, "--config", str(cfg),
+                     "--profile", "acme"]), 2)
+            self.assertIn("tax_rate", err.getvalue())
+        for argv in (["file", fixture, "--tax-rate", "0"],
+                     ["file", fixture, "--tax-rate", "101"],
+                     ["file", fixture, "--tax-rate", "nan"],
+                     ["file", fixture, "--tax-label", "  "],
+                     ["file", fixture, "--tax-label", "x" * 51]):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(receipt.main(argv), 2, argv)
+            self.assertIn("prooftab:", err.getvalue())
+
+
+class PaymentDue(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.s = receipt.load_session(FIXTURES / "codex-session.jsonl")
+
+    def test_due_in_md_html_csv_json_and_digest(self):
+        kw = {"due_date": "2027-01-15"}
+        self.assertIn("Payment due: 2027-01-15",
+                      receipt.render_markdown([self.s], **kw))
+        self.assertIn("Payment due: 2027-01-15",
+                      receipt.render_html([self.s], **kw))
+        csv_text = receipt.render_csv([self.s], **kw)
+        self.assertTrue(csv_text.splitlines()[0].endswith(
+            ",payment_due_date,payment_terms_days,"
+            "payment_instructions"))
+        self.assertTrue(csv_text.splitlines()[1].endswith(
+            ",2027-01-15,,"))
+        from datetime import date
+        digest = receipt.build_digest(
+            [self.s], date(2026, 12, 21), date(2026, 12, 28), **kw)
+        self.assertEqual(digest["payment"],
+                         {"due_date": "2027-01-15", "terms_days": None})
+        self.assertIn("Payment due: 2027-01-15",
+                      receipt.render_digest_markdown(digest))
+        self.assertIn("Payment due: 2027-01-15",
+                      receipt.render_digest_html(digest))
+        fixture = str(FIXTURES / "codex-session.jsonl")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = receipt.main(
+                ["file", fixture, "--no-git", "--format", "json",
+                 "--due-date", "2027-01-15"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out.getvalue())["payment"],
+                         {"due_date": "2027-01-15", "terms_days": None})
+        # nothing set: no invented due line anywhere
+        self.assertNotIn("Payment due",
+                         receipt.render_markdown([self.s]))
+
+    def test_terms_compute_and_explicit_date_wins(self):
+        from datetime import date
+        payment = receipt._payment_due("", 14, today=date(2027, 1, 1))
+        self.assertEqual(payment, {"due_date": "2027-01-15",
+                                   "terms_days": 14})
+        self.assertEqual(receipt._due_text(payment),
+                         "Payment due: 2027-01-15 (14 days)")
+        self.assertEqual(
+            receipt._payment_due("", 0, today=date(2027, 1, 1)),
+            {"due_date": "2027-01-01", "terms_days": 0})
+        # explicit date wins; terms it did not produce are not shown
+        payment = receipt._payment_due("2027-02-01", 14,
+                                       today=date(2027, 1, 1))
+        self.assertEqual(payment, {"due_date": "2027-02-01",
+                                   "terms_days": None})
+        self.assertIsNone(receipt._payment_due())
+        with self.assertRaises(ValueError):
+            receipt._payment_due("2027-02-30")
+
+    def test_terms_profile_preset_and_validation(self):
+        fixture = str(FIXTURES / "codex-session.jsonl")
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "cfg.toml"
+            cfg.write_text("[profiles.acme]\n"
+                           "payment_terms_days = 14\n",
+                           encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = receipt.main(
+                    ["file", fixture, "--no-git", "--config", str(cfg),
+                     "--profile", "acme"])
+            self.assertEqual(code, 0)
+            self.assertIn("(14 days)", out.getvalue())
+            # explicit due date overrides preset terms, no terms shown
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = receipt.main(
+                    ["file", fixture, "--no-git", "--config", str(cfg),
+                     "--profile", "acme", "--due-date", "2027-03-01"])
+            self.assertEqual(code, 0)
+            self.assertIn("Payment due: 2027-03-01", out.getvalue())
+            self.assertNotIn("(14 days)", out.getvalue())
+            # due_date itself cannot be preset; bad terms rejected
+            for body in ('due_date = "2027-03-01"\n',
+                         "payment_terms_days = 366\n",
+                         "payment_terms_days = 1.5\n",
+                         "payment_terms_days = true\n"):
+                cfg.write_text("[profiles.acme]\n" + body,
+                               encoding="utf-8")
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    self.assertEqual(receipt.main(
+                        ["file", fixture, "--config", str(cfg),
+                         "--profile", "acme"]), 2, body)
+                self.assertIn("prooftab:", err.getvalue())
+        for argv in (["file", fixture, "--due-date", "2027-02-30"],
+                     ["file", fixture, "--due-date", "15/01/2027"],
+                     ["file", fixture, "--due-date", "  "],
+                     ["file", fixture, "--payment-terms-days", "-1"],
+                     ["file", fixture, "--payment-terms-days", "366"]):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(receipt.main(argv), 2, argv)
+            self.assertIn("prooftab:", err.getvalue())
+
+
+class PaymentInstructions(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.s = receipt.load_session(FIXTURES / "codex-session.jsonl")
+
+    def test_instructions_in_all_formats_and_digest(self):
+        fake_key = "sk-" + "proj-" + "A" * 24
+        text = ("Bank transfer to Example Bank\n"
+                "IBAN: DE00 1234 5678\n"
+                "PayPal: pay@example.com\n"
+                f"api_key={fake_key}")
+        kw = {"payment_instructions": text}
+        md = receipt.render_markdown([self.s], **kw)
+        self.assertIn("## Payment", md)
+        self.assertIn("IBAN: DE00 1234 5678", md)
+        # user-supplied payee email kept; secret still redacted
+        self.assertIn("pay@example.com", md)
+        self.assertNotIn(fake_key, md)
+        page = receipt.render_html([self.s], **kw)
+        self.assertIn("<h2>Payment</h2>", page)
+        self.assertIn("pay@example.com", page)
+        self.assertNotIn(fake_key, page)
+        csv_text = receipt.render_csv([self.s], **kw)
+        self.assertIn("payment_instructions", csv_text.splitlines()[0])
+        self.assertIn("IBAN: DE00 1234 5678", csv_text)
+        self.assertNotIn(fake_key, csv_text)
+        from datetime import date
+        digest = receipt.build_digest(
+            [self.s], date(2026, 12, 21), date(2026, 12, 28), **kw)
+        self.assertIn("IBAN: DE00 1234 5678",
+                      digest["payment_instructions"])
+        self.assertIn("## Payment",
+                      receipt.render_digest_markdown(digest))
+        self.assertIn("<h2>Payment</h2>",
+                      receipt.render_digest_html(digest))
+        fixture = str(FIXTURES / "codex-session.jsonl")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = receipt.main(
+                ["file", fixture, "--no-git", "--format", "json",
+                 "--payment-instructions", text])
+        self.assertEqual(code, 0)
+        env = json.loads(out.getvalue())
+        self.assertIn("pay@example.com",
+                      env["payment_instructions"])
+        self.assertNotIn(fake_key, env["payment_instructions"])
+        # nothing set: no Payment section invented
+        self.assertNotIn("## Payment",
+                         receipt.render_markdown([self.s]))
+        self.assertEqual(receipt.build_digest(
+            [self.s], date(2026, 12, 21),
+            date(2026, 12, 28))["payment_instructions"], "")
+
+    def test_instructions_cleaning_and_md_injection(self):
+        cleaned = receipt._clean_instructions(
+            "  Line one \r\n\r\n\r\n# Not a heading\n\n")
+        self.assertEqual(cleaned, "Line one\n\n# Not a heading")
+        md = receipt.render_markdown(
+            [self.s], payment_instructions="# Not a heading")
+        self.assertIn("\\# Not a heading", md)
+        page = receipt.render_html(
+            [self.s],
+            payment_instructions="<script>alert(1)</script>")
+        self.assertNotIn("<script>alert(1)</script>", page)
+        self.assertIn("&lt;script&gt;", page)
+
+    def test_instructions_profile_preset_override_validation(self):
+        fixture = str(FIXTURES / "codex-session.jsonl")
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "cfg.toml"
+            cfg.write_text(
+                "[profiles.acme]\n"
+                'payment_instructions = "Bank transfer, ref INV"\n',
+                encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = receipt.main(
+                    ["file", fixture, "--no-git", "--config",
+                     str(cfg), "--profile", "acme"])
+            self.assertEqual(code, 0)
+            self.assertIn("Bank transfer, ref INV", out.getvalue())
+            # explicit flag wins over the preset
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = receipt.main(
+                    ["file", fixture, "--no-git", "--config",
+                     str(cfg), "--profile", "acme",
+                     "--payment-instructions", "Cash on delivery"])
+            self.assertEqual(code, 0)
+            self.assertIn("Cash on delivery", out.getvalue())
+            self.assertNotIn("Bank transfer", out.getvalue())
+            # profiles listing masks the value
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = receipt.main(
+                    ["profiles", "--config", str(cfg)])
+            self.assertEqual(code, 0)
+            self.assertIn("payment_instructions=(set)",
+                          out.getvalue())
+            self.assertNotIn("Bank transfer", out.getvalue())
+            # over-long preset rejected
+            cfg.write_text(
+                "[profiles.acme]\npayment_instructions = \""
+                + "x" * 1001 + "\"\n", encoding="utf-8")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(receipt.main(
+                    ["file", fixture, "--config", str(cfg),
+                     "--profile", "acme"]), 2)
+        for argv in (["file", fixture,
+                      "--payment-instructions", "  "],
+                     ["file", fixture,
+                      "--payment-instructions", "x" * 1001]):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(receipt.main(argv), 2, argv[:3])
+            self.assertIn("prooftab:", err.getvalue())
+
+
+class Doctor(unittest.TestCase):
+    def run_doctor(self, env, argv=("doctor",)):
+        out = io.StringIO()
+        with unittest.mock.patch.dict(os.environ, env):
+            with contextlib.redirect_stdout(out):
+                code = receipt.main(list(argv))
+        return code, out.getvalue()
+
+    def test_doctor_counts_without_reading_contents(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sessions = Path(tmp) / "sessions"
+            sessions.mkdir()
+            # Garbage contents: doctor must count, never parse.
+            (sessions / "rollout-x.jsonl").write_text(
+                "not json at all", encoding="utf-8")
+            env = {"CODEX_HOME": tmp, "CLAUDE_CONFIG_DIR": tmp,
+                   "GEMINI_CLI_HOME": tmp,
+                   "PROOFTAB_CONFIG": str(Path(tmp) / "nope.toml")}
+            code, out = self.run_doctor(env)
+            self.assertEqual(code, 0)
+            self.assertIn("[ok]      Codex: 1 session file(s)", out)
+            self.assertIn("never reads session contents", out)
+            self.assertIn("not present", out)  # config optional
+
+    def test_doctor_missing_folders_give_hints_exit_0(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"CODEX_HOME": tmp, "CLAUDE_CONFIG_DIR": tmp,
+                   "GEMINI_CLI_HOME": tmp,
+                   "PROOFTAB_CONFIG": str(Path(tmp) / "nope.toml")}
+            code, out = self.run_doctor(env)
+            self.assertEqual(code, 0)
+            self.assertIn("[missing] Codex", out)
+            self.assertIn("$CODEX_HOME", out)
+            self.assertIn("0 session file(s)", out)
+
+    def test_doctor_broken_config_exit_2_and_valid_config_ok(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "cfg.toml"
+            cfg.write_text("[profiles.acme]\nrate = -1\n",
+                           encoding="utf-8")
+            env = {"CODEX_HOME": tmp, "CLAUDE_CONFIG_DIR": tmp,
+                   "GEMINI_CLI_HOME": tmp}
+            code, out = self.run_doctor(
+                env, ("doctor", "--config", str(cfg)))
+            self.assertEqual(code, 2)
+            self.assertIn("[error]   config", out)
+            cfg.write_text('[profiles.acme]\nclient = "Acme"\n',
+                           encoding="utf-8")
+            code, out = self.run_doctor(
+                env, ("doctor", "--config", str(cfg)))
+            self.assertEqual(code, 0)
+            self.assertIn("1 profile(s)", out)
+            self.assertIn("no price table", out)
 
 
 class Version(unittest.TestCase):
